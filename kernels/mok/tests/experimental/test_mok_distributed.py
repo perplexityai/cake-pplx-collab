@@ -193,6 +193,26 @@ def test_before_down_training(record_property, world, local_experts):
     _record(results, record_property)
 
 
+@pytest.mark.parametrize("transposed", ["source", "requantized"])
+@pytest.mark.parametrize(
+    "world,local_experts", [(1, None), (4, 4), *TOP6_LAYOUTS.values()], ids=["ep1", "ep4-local4", *TOP6_LAYOUTS]
+)
+def test_before_down_mxfp8_training(world, local_experts, transposed):
+    """MXFP8 ``router_weight_position="before_down"`` (``blocks="32x32"``, ``"source"`` and ``"requantized"``) over
+    changing source counts including empty source ranks, recompute, comm-SM splits, and CUDA Graph replay."""
+    if torch.cuda.is_available() and torch.cuda.device_count() >= world:
+        for index in range(world):
+            capability = torch.cuda.get_device_capability(index)
+            arch = gaps.TARGETS.get(capability, f"sm_{capability[0]}{capability[1]}")
+            if arch not in kernels.MXFP8_BEFORE_DOWN_TARGETS:
+                pytest.skip(f"MXFP8 router_weight_position='before_down' has no {arch} build")
+    results = _run(world, workers.before_down_mxfp8_training, local_experts, transposed)
+    assert [r["case"] for r in results[0]] == [
+        f"mxfp8-{transposed}-clamped-before-down-counts-" + "-".join(map(str, counts))
+        for counts in workers.before_down_steps(world)
+    ]
+
+
 def _record_padding(results, record_property):
     """Record, per rank and case, whether the padding rows of the routed context fields of the recompute equal the
     saved context's (reported, not required)."""

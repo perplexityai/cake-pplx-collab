@@ -155,10 +155,40 @@ def test_before_down_combine_sums_the_routed_rows_unweighted(dtype):
     assert torch.equal(dx, shared_y + route["dx_route"].view(t, topk, hidden).sum(1))
 
 
-def test_before_down_has_no_mxfp8_form():
-    x, dy, scores, weights, segments = _problem()
-    with pytest.raises(ValueError, match="no MXFP8 form"):
-        naive.routed(x, dy, scores, segments, weights, LIMIT, naive.NAIVE, mx={}, weight_before_down=True)
+def test_before_down_mxfp8_zero_weight_and_direct_score_gradient():
+    """MXFP8 ``weight_before_down=True`` zeroes ``y_route`` and ``dx_route`` on zero-weight routes while keeping
+    finite ``d_scores = dot(dh, a)`` without dividing by ``w``."""
+    from cake_pplx._backends.cake_mok_bf16.mxfp8 import quantize_routed_weights
+
+    torch.manual_seed(11)
+    hidden, intermediate, experts, rows = 128, 128, 2, 128
+    x = torch.randn(rows, hidden, dtype=torch.bfloat16)
+    dy = torch.randn(rows, hidden, dtype=torch.bfloat16)
+    scores = torch.rand(rows, dtype=torch.float32) + 0.25
+    scores[::4] = 0.0
+    wg = torch.randn(experts, intermediate, hidden, dtype=torch.bfloat16) * 0.05
+    wu = torch.randn(experts, intermediate, hidden, dtype=torch.bfloat16) * 0.05
+    wd = torch.randn(experts, hidden, intermediate, dtype=torch.bfloat16) * 0.05
+    fwd_w, bwd_w = quantize_routed_weights(wg, wu, wd, blocks="32x32")
+    mx = dict(forward=fwd_w, backward=bwd_w)
+    segments = [naive.Segment(expert=0, routes=torch.arange(rows, dtype=torch.int32), offset=0)]
+    for requantized in (False, True):
+        out = naive.routed(
+            x,
+            dy,
+            scores,
+            segments,
+            (wg, wu, wd),
+            LIMIT,
+            naive.NAIVE,
+            mx=mx,
+            weight_before_down=True,
+            requantized=requantized,
+        )
+        assert (out["y_route"][::4] == 0).all()
+        assert (out["dx_route"][::4] == 0).all()
+        assert torch.isfinite(out["d_scores"]).all()
+        assert out["d_scores"][::4].abs().mean().item() > 0.0
 
 
 def test_production_inputs_follow_the_requested_distribution():
