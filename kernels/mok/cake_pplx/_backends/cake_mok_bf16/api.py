@@ -132,8 +132,11 @@ IMBALANCE_THRESHOLD = IMBALANCE_THRESHOLDS["bf16"]
 #
 # GB300 BF16 EP4 keeps 20 / 24 (16 / 24 and 12 / 24 measured no gain).
 COMM_SMS = {
+    (10, 0): {
+        148: {"mxfp8": {4: (32, 28), 8: (36, 28)}},
+    },
     (10, 3): {
-        148: {"bf16": {8: (24, 40)}},
+        148: {"bf16": {8: (24, 40)}, "mxfp8": {8: (36, 28)}},
         152: {
             "bf16": {
                 4: (20, 24),
@@ -366,7 +369,14 @@ SHAPE_COMM_SMS = {
     (10, 0): {
         148: {
             "bf16": {8: {(4096, 1024, 10): (32, 40), (5120, 2304, 6): (20, 40)}},
-            "mxfp8": {8: {(5120, 2304, 6): (32, 20)}},
+            "mxfp8": {
+                4: {(4096, 2048, 8): (32, 28), (6144, 2048, 8): (32, 28)},
+                8: {
+                    (4096, 2048, 8): (32, 32),
+                    (5120, 2304, 6): (32, 20),
+                    (6144, 2048, 8): (40, 32),
+                },
+            },
         },
         152: {
             "bf16": {
@@ -380,7 +390,13 @@ SHAPE_COMM_SMS = {
     (10, 3): {
         148: {
             "bf16": {8: {(4096, 1024, 10): (56, 40)}},
-            "mxfp8": {8: {(5120, 2304, 6): (32, 20)}},
+            "mxfp8": {
+                8: {
+                    (4096, 2048, 8): (32, 32),
+                    (5120, 2304, 6): (32, 20),
+                    (6144, 2048, 8): (40, 32),
+                }
+            },
         },
         152: {
             "bf16": {
@@ -873,27 +889,17 @@ def create_mok_bf16_workspace(
     )
 
 
-def quantize_mok_mxfp8_weights(gate, up, down, *, blocks="1x32"):
-    """Prequantize BF16 routed expert weights for native MXFP8 MoK training.
+def quantize_mok_mxfp8_weights(gate, up, down=None, *, blocks="1x32", mode="both"):
+    """Prequantize routed expert weights for native MXFP8 MoK training.
 
     ``gate``/``up`` are ``[E_local, I, H]`` and ``down`` is ``[E_local, H, I]``
-    BF16 tensors. Uses the MoK MXFP8 recipe (32-element UE8M0 blocks along
-    the reduction dimension, E4M3 data, tensor-core scale tiles) in both
-    operand orientations. Returns ``(forward_weights, backward_weights)``:
-    pass ``forward_weights`` as the routed gate/up/down arguments of
-    ``forward`` (and its first two entries to ``recompute_forward_context``)
-    and ``backward_weights`` to ``backward``. Requantize after every weight
-    update; weight gradients are returned in BF16 (or FP32 accumulators).
-    ``blocks`` (one of :data:`MXFP8_WEIGHT_BLOCKS`) selects the elements that
-    share a scale byte: ``"1x32"`` (default) 32 consecutive elements along each
-    layout's reduction dimension; ``"32x32"`` each 32 x 32 block of a weight,
-    with the recipe's byte of the block's largest magnitude, so that each
-    transposed pair holds the forward pair's codes transposed and both
-    dequantize to the same values (the tiles repeat a block's byte for its 32
-    rows or columns). A ``blocks`` that is not a ``str`` raises ``TypeError``
-    and an unknown one ``ValueError``, before any tensor is read.
-    The weights are quantized with PyTorch operations on the current stream
-    (``mxfp8.py``); callers may pass their own MXFP8 weights in the same layout.
+    (optional when ``mode="recompute"``). ``blocks`` is ``"1x32"`` (BF16) or
+    ``"32x32"`` (BF16 or FP32; single-pass fused CUDA kernel on GPU).
+    ``mode`` selects the materialized layouts:
+    - ``"both"`` (default): returns ``(forward_weights, backward_weights)``.
+    - ``"forward"``: returns ``((g, gs), (u, us), (d, ds))``.
+    - ``"recompute"``: returns ``((g, gs), (u, us))``.
+    - ``"backward"``: returns ``((g, gs, gt, gst), (u, us, ut, ust), (dt, dst))``.
     """
     if not isinstance(blocks, str):
         raise TypeError(f"blocks must be one of {MXFP8_WEIGHT_BLOCKS}, got {blocks!r}")
@@ -901,4 +907,20 @@ def quantize_mok_mxfp8_weights(gate, up, down, *, blocks="1x32"):
         raise ValueError(f"blocks must be one of {MXFP8_WEIGHT_BLOCKS}, got {blocks!r}")
     from .mxfp8 import quantize_routed_weights
 
-    return quantize_routed_weights(gate, up, down, blocks)
+    return quantize_routed_weights(gate, up, down, blocks=blocks, mode=mode)
+
+
+def quantize_mok_mxfp8_stack(weight, *, blocks="32x32", direction="both"):
+    """Quantize a single ``[M, N]`` or ``[E_local, M, N]`` routed weight stack.
+
+    ``blocks`` is ``"32x32"`` (BF16 or FP32; single-pass fused CUDA kernel on GPU)
+    or ``"1x32"`` (BF16). ``direction`` is ``"forward"``, ``"transposed"``, or
+    ``"both"``.
+    """
+    if not isinstance(blocks, str):
+        raise TypeError(f"blocks must be one of {MXFP8_WEIGHT_BLOCKS}, got {blocks!r}")
+    if blocks not in MXFP8_WEIGHT_BLOCKS:
+        raise ValueError(f"blocks must be one of {MXFP8_WEIGHT_BLOCKS}, got {blocks!r}")
+    from .mxfp8 import quantize_stack
+
+    return quantize_stack(weight, blocks=blocks, direction=direction)

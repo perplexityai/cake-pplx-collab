@@ -43,10 +43,12 @@ from ._kernels import (
     MoKScheduler,
     MoKSharedScale,
     MXFP8_BEFORE_DOWN_TARGETS,
+    MXFP8_NOCTX_TARGETS,
     SOURCE_SPLIT_UNIT,
     _ffi_stream,
     _recall,
     _remember,
+    check_mxfp8_noctx_target,
 )
 
 
@@ -505,25 +507,32 @@ class MoKFunctional:
         return self._forward_kernels[key], self._backward_kernels[key]
 
     def _context_free_forward_kernel(self, swiglu_limit, mxfp8=False):
-        """The context-free forward of a SwiGLU variant (BF16 routed experts)."""
-        if mxfp8:
-            raise ValueError(
-                "save_context=False requires BF16 routed experts; the MXFP8 "
-                "forward always saves its context"
-            )
+        """The context-free forward of a SwiGLU variant (BF16 or sm_100a/sm_103a MXFP8)."""
         self._check_variant(swiglu_limit, mxfp8)
-        key = swiglu_limit is not None
+        if mxfp8:
+            from . import jit
+
+            check_mxfp8_noctx_target(True, jit.target_arch(getattr(self, "device", None)))
+        key = (mxfp8, swiglu_limit is not None)
         if key not in self._context_free_forward_kernels:
             if torch.cuda.is_available() and torch.cuda.is_current_stream_capturing():
                 raise RuntimeError(
                     "Call prepare(..., save_context=False) before CUDA Graph capture"
                 )
-            self._context_free_forward_kernels[key] = MoKForward(
-                key,
-                context=False,
-                weight_before_down=self.weight_before_down,
-                situ_glu=self.activation == "situ_glu",
-            )
+            if mxfp8:
+                self._context_free_forward_kernels[key] = MoKForwardMXFP8(
+                    key[1],
+                    self.requantized,
+                    weight_before_down=self.weight_before_down,
+                    context=False,
+                )
+            else:
+                self._context_free_forward_kernels[key] = MoKForward(
+                    key[1],
+                    context=False,
+                    weight_before_down=self.weight_before_down,
+                    situ_glu=self.activation == "situ_glu",
+                )
         return self._context_free_forward_kernels[key]
 
     def _recompute_kernel(self, swiglu_limit, mxfp8=False):
@@ -1545,14 +1554,13 @@ class MoKFunctional:
         mxfp8 = self._weights(x, self._shared_weights(*weights[:3]), weights[3:])
         self._check_variant(swiglu_limit, mxfp8)
         if mxfp8 and not save_context:
-            raise ValueError(
-                "save_context=False requires BF16 routed experts; the MXFP8 "
-                "forward always saves its context"
-            )
+            from . import jit
+
+            check_mxfp8_noctx_target(True, jit.target_arch(getattr(self, "device", None)))
         self._check_shared_scale(shared_scale, workspace, source_count)
         situ = self._check_situ(situ_beta, situ_lb)
         shared_rows = self._shared_rows(source_count)
-        if mxfp8 or schedule.layout is None:
+        if schedule.layout is None:
             return self._forward_native(
                 config, workspace, schedule, x, router_weights, weights,
                 swiglu_limit, source_count, shared_rows, mxfp8, save_context,
@@ -1560,21 +1568,53 @@ class MoKFunctional:
             )  # fmt: skip
         topk = workspace.topk
         if save_context:
-            forward_kernel, _ = self._kernels(swiglu_limit, False)
+            forward_kernel, _ = self._kernels(swiglu_limit, mxfp8)
         else:
             # A launcher of its own, so its plans are keyed apart.
-            forward_kernel = self._context_free_forward_kernel(swiglu_limit)
-        intermediate = routed_gate_weights.shape[1]
-        fwd_comm_sms, _ = self._comm_split(config, workspace, False, intermediate)
+            forward_kernel = self._context_free_forward_kernel(swiglu_limit, mxfp8)
+        intermediate = (
+            routed_gate_weights[0].shape[1] if mxfp8 else routed_gate_weights.shape[1]
+        )
+        fwd_comm_sms, _ = self._comm_split(config, workspace, mxfp8, intermediate)
         experts = schedule.tokens_per_expert.numel()
         before_down = self.weight_before_down
-        rich_comm_sms, rich_threshold, owner_routes = self._source_split(
-            config, workspace, schedule, fwd_comm_sms
-        )
+        if mxfp8:
+            rich_comm_sms = fwd_comm_sms
+            rich_threshold = 0
+            owner_routes = None
+            multimacro = (
+                save_context
+                and not before_down
+                and forward_kernel.multimacro_module is not None
+                and workspace.schedule_capacity > config.macrobatch_size
+            )
+        else:
+            rich_comm_sms, rich_threshold, owner_routes = self._source_split(
+                config, workspace, schedule, fwd_comm_sms
+            )
+            multimacro = False
 
         def build():
             x_rows = workspace.x_buffer[:shared_rows]
             scores = workspace.router_weight_buffer[:shared_rows]
+            plan_kwargs = (
+                dict(
+                    weight_ptrs=(
+                        workspace.router_weight_buffer_ptrs if before_down else None
+                    ),
+                    multimacro=multimacro,
+                )
+                if mxfp8
+                else dict(
+                    weight_ptrs=(
+                        workspace.router_weight_buffer_ptrs if before_down else None
+                    ),
+                    source_split=(
+                        (rich_comm_sms, rich_threshold) if before_down else None
+                    ),
+                    **situ,
+                )
+            )
             return _StepPlan(
                 fused=forward_kernel.plan(
                     x_rows,
@@ -1588,13 +1628,7 @@ class MoKFunctional:
                     fwd_comm_sms,
                     config.macrobatch_size,
                     config.minibatch_size,
-                    weight_ptrs=(
-                        workspace.router_weight_buffer_ptrs if before_down else None
-                    ),
-                    source_split=(
-                        (rich_comm_sms, rich_threshold) if before_down else None
-                    ),
-                    **situ,
+                    **plan_kwargs,
                 ),
                 barrier=self._barrier_plan(workspace),
                 # Before the down projection the routed rows carry their
@@ -1621,6 +1655,7 @@ class MoKFunctional:
                 experts,
                 rich_comm_sms,
                 rich_threshold,
+                multimacro,
                 *situ.values(),
             ),
             build,
@@ -1738,11 +1773,15 @@ class MoKFunctional:
         if save_context:
             forward_kernel, _ = self._kernels(swiglu_limit, mxfp8)
         else:
-            forward_kernel = self._context_free_forward_kernel(swiglu_limit)
+            forward_kernel = self._context_free_forward_kernel(swiglu_limit, mxfp8)
         fwd_comm_sms, _ = self._comm_split(
             config, workspace, mxfp8, _intermediate(routed_gate_weights)
         )
-        program = {"multimacro": self._multimacro(config, workspace)} if mxfp8 else {}
+        program = (
+            {"multimacro": self._multimacro(config, workspace) and save_context}
+            if mxfp8
+            else {}
+        )
         program.update(situ or {})
         if self.weight_before_down:
             program["weight_ptrs"] = workspace.router_weight_buffer_ptrs
@@ -1858,15 +1897,17 @@ class MoKFunctional:
                 "recompute_forward_context"
             )
         shared_rows = self._shared_rows(source_count)
-        if mxfp8 or schedule.layout is None:
+        if schedule.layout is None:
             return self._recompute_native(
                 config, workspace, schedule, x, weights, swiglu_limit,
                 shared_rows, mxfp8, router_weights, situ,
             )  # fmt: skip
-        kernel = self._recompute_kernel(swiglu_limit, False)
-        # The recompute launch keeps the routed-precision row: no shape row.
-        fwd_comm_sms, _ = self._comm_split(config, workspace)
-        intermediate = routed_gate_weights.shape[1]
+        kernel = self._recompute_kernel(swiglu_limit, mxfp8)
+        intermediate = (
+            routed_gate_weights[0].shape[1] if mxfp8 else routed_gate_weights.shape[1]
+        )
+        # Recompute uses the resolved forward comm split (shape-specific for MXFP8 too).
+        fwd_comm_sms, _ = self._comm_split(config, workspace, mxfp8, intermediate if mxfp8 else None)
         experts = schedule.tokens_per_expert.numel()
 
         def build():
@@ -2100,16 +2141,18 @@ class MoKFunctional:
         self._check_shared_scale(shared_scale, workspace, source_count)
         situ = self._check_situ(situ_beta, situ_lb)
         shared_rows = self._shared_rows(source_count)
-        if mxfp8 or schedule.layout is None:
+        if schedule.layout is None:
             return self._backward_native(
                 config, workspace, schedule, forward_context, grad_output, x,
                 router_weights, weights, swiglu_limit, weight_grad_accumulators,
                 source_count, shared_rows, mxfp8, shared_scale, situ,
             )  # fmt: skip
         topk = workspace.topk
-        _, backward_kernel = self._kernels(swiglu_limit, False)
-        intermediate = routed_gate_weights.shape[1]
-        _, bwd_comm_sms = self._comm_split(config, workspace, False, intermediate)
+        _, backward_kernel = self._kernels(swiglu_limit, mxfp8)
+        intermediate = (
+            routed_gate_weights[0].shape[1] if mxfp8 else routed_gate_weights.shape[1]
+        )
+        _, bwd_comm_sms = self._comm_split(config, workspace, mxfp8, intermediate)
         backward_kernel.check_accumulators(
             (*shared, *weights[3:]), weight_grad_accumulators
         )

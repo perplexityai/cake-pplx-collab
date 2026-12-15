@@ -29,6 +29,7 @@ byte repeated for its 32 rows (``scales``) or its 32 columns (``scales_t``).
 """
 
 import functools
+from pathlib import Path
 
 import torch
 
@@ -38,6 +39,62 @@ _SCALE_FACTOR = 0.002232142857
 # Temporaries of one quantization pass stay below this many bytes (at most four
 # per element): experts are quantized together in chunks of this size.
 _CHUNK_BYTES = 1 << 30
+_QUANTIZE_32X32_SRC = Path(__file__).resolve().parent / "csrc" / "cake_mok_quantize_32x32.cu"
+_DIRECTION_TO_MODE = {"forward": 0, "transposed": 1, "both": 2}
+MXFP8_QUANTIZE_MODES = ("forward", "recompute", "backward", "both")
+MXFP8_STACK_DIRECTIONS = ("forward", "transposed", "both")
+
+
+@functools.lru_cache(maxsize=8)
+def _load_quantize_32x32(capability):
+    """Compile and cache the single-pass fused CUDA 32x32 weight quantizer for ``capability``."""
+    from ._cake_pplx_jit import JitSpec
+
+    major, minor = capability
+    arch = f"sm_{major}{minor}a" if (major, minor) in ((10, 0), (10, 3), (10, 7)) else f"sm_{major}{minor}"
+    spec = JitSpec(
+        name=f"cake_mok_quantize_32x32_{arch}",
+        sources=[_QUANTIZE_32X32_SRC],
+        extra_cflags=[],
+        extra_cuda_cflags=[f"-gencode=arch=compute_{arch.removeprefix('sm_')},code={arch}"],
+        extra_ldflags=[],
+        extra_include_paths=[],
+        use_fast_math=False,
+    )
+    return spec.build_and_load()
+
+
+@functools.cache
+def _dummy_u8(device):
+    """Single-byte placeholder for unused output slots in ``cake_mok_quantize_32x32``."""
+    return torch.empty(1, dtype=torch.uint8, device=device)
+
+
+def _quantize_square_cuda(matrices, direction="both"):
+    """Single-pass fused CUDA 32x32 quantization of contiguous BF16 or FP32 ``[E, M, N]`` CUDA matrices."""
+    if not matrices.is_contiguous():
+        matrices = matrices.contiguous()
+    experts, rows, cols = matrices.shape
+    device = matrices.device
+    mode = _DIRECTION_TO_MODE[direction]
+    mod = _load_quantize_32x32(torch.cuda.get_device_capability(device))
+    dummy = _dummy_u8(device)
+    if mode in (0, 2):
+        data = torch.empty((experts, rows, cols), dtype=torch.float8_e4m3fn, device=device)
+        scales = torch.empty((experts * (rows // 128), cols // 128, 32, 16), dtype=torch.uint8, device=device)
+        d_arg, sc_arg = data.view(torch.uint8), scales
+    else:
+        data, scales = None, None
+        d_arg, sc_arg = dummy, dummy
+    if mode in (1, 2):
+        data_t = torch.empty((experts, cols, rows), dtype=torch.float8_e4m3fn, device=device)
+        scales_t = torch.empty((experts * (cols // 128), rows // 128, 32, 16), dtype=torch.uint8, device=device)
+        dt_arg, sct_arg = data_t.view(torch.uint8), scales_t
+    else:
+        data_t, scales_t = None, None
+        dt_arg, sct_arg = dummy, dummy
+    mod.run(matrices, d_arg, sc_arg, dt_arg, sct_arg, mode)
+    return data, scales, data_t, scales_t
 
 
 @functools.cache
@@ -163,15 +220,63 @@ def _quantize_square_torch(matrices):
     return data, torch.cat(scales), data_t, torch.cat(scales_t)
 
 
-def _check_matrices(x):
-    """The input checks of :func:`mxfp8_quantize`: BF16 ``[M, N]`` or
+def _check_matrices(x, *, allow_fp32=False):
+    """The input checks of :func:`mxfp8_quantize`: BF16 (or FP32 when ``allow_fp32``) ``[M, N]`` or
     ``[E, M, N]`` with M and N positive multiples of 128."""
-    if not isinstance(x, torch.Tensor) or x.dtype != torch.bfloat16:
-        raise ValueError("x must be a BF16 tensor")
+    allowed = (torch.bfloat16, torch.float32) if allow_fp32 else (torch.bfloat16,)
+    if not isinstance(x, torch.Tensor) or x.dtype not in allowed:
+        raise ValueError("x must be a BF16 or FP32 tensor" if allow_fp32 else "x must be a BF16 tensor")
     if x.ndim not in (2, 3) or any(size <= 0 for size in x.shape):
         raise ValueError("x must have positive shape (M, N) or (E, M, N)")
     if x.shape[-2] % 128 or x.shape[-1] % 128:
         raise ValueError("x M and N dimensions must be divisible by 128")
+
+
+def _quantize_square_dispatch(matrices, direction="both"):
+    """Quantize ``[E, M, N]`` BF16 or FP32 matrices with 32x32 blocks; uses the single-pass fused CUDA kernel on CUDA
+    devices and falls back to PyTorch on CPU."""
+    if matrices.is_cuda:
+        return _quantize_square_cuda(matrices, direction=direction)
+    bf16 = matrices.bfloat16() if matrices.dtype == torch.float32 else matrices
+    data, scales, data_t, scales_t = _quantize_square_torch(bf16)
+    if direction == "forward":
+        return data, scales, None, None
+    if direction == "transposed":
+        return None, None, data_t, scales_t
+    return data, scales, data_t, scales_t
+
+
+def quantize_stack(weight, *, blocks="32x32", direction="both"):
+    """Quantize one ``[M, N]`` or ``[E, M, N]`` routed-weight stack in the MoK MXFP8 recipe.
+
+    ``blocks`` is ``"32x32"`` (accepts BF16 or FP32; single-pass fused CUDA kernel on GPU) or ``"1x32"`` (BF16).
+    ``direction`` is ``"forward"`` -> ``(data, scales)``, ``"transposed"`` -> ``(data_t, scales_t)``, or
+    ``"both"`` -> ``(data, scales, data_t, scales_t)``.
+    """
+    if not isinstance(direction, str):
+        raise TypeError("direction must be a string")
+    if direction not in MXFP8_STACK_DIRECTIONS:
+        raise ValueError(f"direction must be one of {MXFP8_STACK_DIRECTIONS!r}, got {direction!r}")
+    _check_matrices(weight, allow_fp32=(blocks == "32x32"))
+    matrices = weight.unsqueeze(0) if weight.ndim == 2 else weight
+    if blocks == "32x32":
+        data, scales, data_t, scales_t = _quantize_square_dispatch(matrices, direction=direction)
+    else:
+        data, scales, data_t, scales_t = mxfp8_quantize(
+            matrices,
+            return_normal=direction in ("forward", "both"),
+            return_transposed=direction in ("transposed", "both"),
+        )
+    if weight.ndim == 2:
+        if data is not None:
+            data = data[0]
+        if data_t is not None:
+            data_t = data_t[0]
+    if direction == "forward":
+        return data, scales
+    if direction == "transposed":
+        return data_t, scales_t
+    return data, scales, data_t, scales_t
 
 
 def mxfp8_quantize(x, return_normal=True, return_transposed=True):
@@ -201,17 +306,33 @@ def mxfp8_quantize(x, return_normal=True, return_transposed=True):
     return tuple(outputs)
 
 
-def quantize_routed_weights(gate, up, down, blocks="1x32"):
-    """Prequantize BF16 routed expert weights in the MoK MXFP8 recipe.
+def quantize_routed_weights(gate, up, down=None, blocks="1x32", mode="both"):
+    """Prequantize routed expert weights in the MoK MXFP8 recipe.
 
-    ``gate``/``up`` are ``[E, I, H]`` and ``down`` is ``[E, H, I]``. Returns
-    ``(forward_weights, backward_weights)``: forward and context recompute use
-    ``(data, scales)`` pairs for gate, up and down; backward uses
-    ``(data, scales, data_t, scales_t)`` for gate and up and the transposed
-    ``(data_t, scales_t)`` pair for down. ``blocks`` (checked by the caller)
-    is ``"1x32"`` (:func:`mxfp8_quantize` of each weight) or ``"32x32"`` (one
-    byte per 32 x 32 block, ``data_t`` the transposed ``data``).
+    ``gate``/``up`` are ``[E, I, H]`` and ``down`` is ``[E, H, I]`` (optional when ``mode="recompute"``).
+    ``blocks`` is ``"1x32"`` (BF16) or ``"32x32"`` (BF16 or FP32; single-pass fused CUDA kernel on GPU).
+    ``mode`` selects the layouts materialized:
+    - ``"both"`` (default): returns ``(forward_weights, backward_weights)``.
+    - ``"forward"``: returns ``((g, gs), (u, us), (d, ds))`` (no transposed tensors).
+    - ``"recompute"``: returns ``((g, gs), (u, us))`` (gate/up forward only, no ``down``, no transposes).
+    - ``"backward"``: returns ``((g, gs, gt, gst), (u, us, ut, ust), (dt, dst))`` (no unused forward ``down``).
     """
+    if not isinstance(mode, str):
+        raise TypeError("mode must be a string")
+    if mode not in MXFP8_QUANTIZE_MODES:
+        raise ValueError(f"mode must be one of {MXFP8_QUANTIZE_MODES!r}, got {mode!r}")
+    if mode == "recompute":
+        if any(not isinstance(w, torch.Tensor) or w.ndim != 3 for w in (gate, up)) or gate.shape != up.shape:
+            raise ValueError("Expected gate/up [E, I, H] weights")
+        if blocks == "32x32":
+            for w in (gate, up):
+                _check_matrices(w, allow_fp32=True)
+            qg = _quantize_square_dispatch(gate, direction="forward")
+            qu = _quantize_square_dispatch(up, direction="forward")
+        else:
+            qg = mxfp8_quantize(gate, return_normal=True, return_transposed=False)
+            qu = mxfp8_quantize(up, return_normal=True, return_transposed=False)
+        return ((qg[0], qg[1]), (qu[0], qu[1]))
     if (
         any(not isinstance(w, torch.Tensor) or w.ndim != 3 for w in (gate, up, down))
         or gate.shape != up.shape
@@ -220,10 +341,26 @@ def quantize_routed_weights(gate, up, down, blocks="1x32"):
         raise ValueError("Expected gate/up [E, I, H] and down [E, H, I] weights")
     if blocks == "32x32":
         for w in (gate, up, down):
-            _check_matrices(w)
-        q_gate, q_up, q_down = (_quantize_square_torch(w) for w in (gate, up, down))
+            _check_matrices(w, allow_fp32=True)
+        if mode == "forward":
+            qg, qu, qd = (_quantize_square_dispatch(w, direction="forward") for w in (gate, up, down))
+            return ((qg[0], qg[1]), (qu[0], qu[1]), (qd[0], qd[1]))
+        if mode == "backward":
+            qg = _quantize_square_dispatch(gate, direction="both")
+            qu = _quantize_square_dispatch(up, direction="both")
+            qd = _quantize_square_dispatch(down, direction="transposed")
+            return (qg, qu, (qd[2], qd[3]))
+        qg, qu, qd = (_quantize_square_dispatch(w, direction="both") for w in (gate, up, down))
     else:
-        q_gate, q_up, q_down = (mxfp8_quantize(w) for w in (gate, up, down))
-    forward = ((q_gate[0], q_gate[1]), (q_up[0], q_up[1]), (q_down[0], q_down[1]))
-    backward = (q_gate, q_up, (q_down[2], q_down[3]))
+        if mode == "forward":
+            qg, qu, qd = (mxfp8_quantize(w, return_normal=True, return_transposed=False) for w in (gate, up, down))
+            return ((qg[0], qg[1]), (qu[0], qu[1]), (qd[0], qd[1]))
+        if mode == "backward":
+            qg = mxfp8_quantize(gate, return_normal=True, return_transposed=True)
+            qu = mxfp8_quantize(up, return_normal=True, return_transposed=True)
+            qd = mxfp8_quantize(down, return_normal=False, return_transposed=True)
+            return (qg, qu, (qd[2], qd[3]))
+        qg, qu, qd = (mxfp8_quantize(w) for w in (gate, up, down))
+    forward = ((qg[0], qg[1]), (qu[0], qu[1]), (qd[0], qd[1]))
+    backward = (qg, qu, (qd[2], qd[3]))
     return forward, backward
