@@ -109,6 +109,8 @@ ACTIVATIONS = ("swiglu", "clamped_swiglu", "situ_glu")
 MXFP8_TRANSPOSED_MODES = ("source", "requantized")
 # Targets with the MXFP8 kernels of ``mxfp8_transposed="requantized"``.
 MXFP8_REQUANTIZED_TARGETS = ("sm_100a", "sm_103a")
+# Targets with the MXFP8 router-weight-before-down kernels (``_wbd`` / ``_wbd_qdq``).
+MXFP8_BEFORE_DOWN_TARGETS = ("sm_100a", "sm_103a")
 
 
 @dataclass(frozen=True)
@@ -263,12 +265,6 @@ def check_configuration(
     for name, value, allowed in modes:
         if value not in allowed:
             raise ValueError(f"{name} must be one of {allowed}, got {value!r}")
-    if mxfp8_transposed != "source" and router_weight_position != "after_down":
-        raise ValueError(
-            f"mxfp8_transposed={mxfp8_transposed!r} applies to MXFP8 routed weights, "
-            "which run with router_weight_position='after_down'; "
-            f"got {router_weight_position!r}"
-        )
     clamped = clamped_swiglu or activation == "clamped_swiglu"
     layout = (ep, local_experts)
     touched = [
@@ -374,6 +370,17 @@ def check_requantized_target(requantized, arch):
         raise ValueError(
             f"mxfp8_transposed='requantized' has no {arch} build in this package; "
             f"use an {targets} device"
+        )
+
+
+def check_mxfp8_before_down_target(weight_before_down, arch):
+    """Refuse the MXFP8 ``router_weight_position="before_down"`` kernels on a
+    target without them, before any kernel is loaded."""
+    if weight_before_down and arch not in MXFP8_BEFORE_DOWN_TARGETS:
+        targets = " or ".join(MXFP8_BEFORE_DOWN_TARGETS)
+        raise ValueError(
+            "router_weight_position='before_down' with MXFP8 routed weights has no "
+            f"{arch} build in this package; use an {targets} device"
         )
 
 
@@ -2992,18 +2999,36 @@ class MoKForwardMXFP8:
     default program's, bit for bit.
     """
 
-    def __init__(self, clamped=False, qdq_transposed=False):
+    def __init__(self, clamped=False, qdq_transposed=False, *, weight_before_down=False):
         from .jit import load_kernel, target_arch
 
         if type(qdq_transposed) is not bool:
             raise TypeError("qdq_transposed must be a boolean")
+        if type(weight_before_down) is not bool:
+            raise TypeError("weight_before_down must be a boolean")
+        if weight_before_down and not clamped:
+            raise ValueError(
+                "weight_before_down MXFP8 forward requires clamped=True"
+            )
+        arch = target_arch()
         if qdq_transposed:
-            check_requantized_target(True, target_arch())
-        self.clamped, self.qdq_transposed = clamped, qdq_transposed
-        self.module = load_kernel(_role("forward_mxfp8", clamped, qdq=qdq_transposed))
+            check_requantized_target(True, arch)
+        if weight_before_down:
+            check_mxfp8_before_down_target(True, arch)
+        self.clamped = clamped
+        self.qdq_transposed = qdq_transposed
+        self.weight_before_down = weight_before_down
+        self.module = load_kernel(
+            _role(
+                "forward_mxfp8",
+                clamped,
+                weight_before_down=weight_before_down,
+                qdq=qdq_transposed,
+            )
+        )
         self.multimacro_module = (
             load_kernel(_role("forward_mxfp8", clamped) + "_multimacro")
-            if target_arch() == "sm_107a"
+            if arch == "sm_107a" and not weight_before_down
             else None
         )
         self.layout_module = load_kernel("expert_layout")
@@ -3034,10 +3059,12 @@ class MoKForwardMXFP8:
         *,
         layout=None,
         multimacro=False,
+        weight_ptrs=None,
     ):
         import torch
 
         check_swiglu_limit(swiglu_limit, self.clamped)
+        _check_weight_ptrs(self.weight_before_down, weight_ptrs, x_ptrs)
         module = self.multimacro_module if multimacro else self.module
         if module is None:
             raise ValueError(
@@ -3066,9 +3093,16 @@ class MoKForwardMXFP8:
         wd, wd_sc = _check_mxfp8_weight(
             routed_down, experts, hidden, intermediate, x.device
         )
-        x_peers, y_peers = _peer_table(
-            self._peer_tables, x.device, x_ptrs, combine_ptrs
-        )
+        if self.weight_before_down:
+            x_peers, y_peers, weight_peers = _peer_table(
+                self._peer_tables, x.device, x_ptrs, combine_ptrs, weight_ptrs
+            )
+            wbd_kwargs = {"weight_peers": weight_peers}
+        else:
+            x_peers, y_peers = _peer_table(
+                self._peer_tables, x.device, x_ptrs, combine_ptrs
+            )
+            wbd_kwargs = {}
         options = dict(device=x.device, dtype=torch.bfloat16)
         bytes_ = dict(device=x.device, dtype=torch.uint8)
         key = (
@@ -3184,6 +3218,7 @@ class MoKForwardMXFP8:
                 y_ready=y_ready,
                 y_done=y_done,
                 combine_next=combine_next.view(torch.uint32),
+                **wbd_kwargs,
                 local_tokens=local_tokens,
                 hidden=hidden,
                 intermediate=intermediate,
@@ -3221,15 +3256,33 @@ class MoKRecomputeMXFP8:
     rebuilds the context of the forward's ``qdq_transposed`` program.
     """
 
-    def __init__(self, clamped=False, qdq_transposed=False):
+    def __init__(self, clamped=False, qdq_transposed=False, *, weight_before_down=False):
         from .jit import load_kernel, target_arch
 
         if type(qdq_transposed) is not bool:
             raise TypeError("qdq_transposed must be a boolean")
+        if type(weight_before_down) is not bool:
+            raise TypeError("weight_before_down must be a boolean")
+        if weight_before_down and not clamped:
+            raise ValueError(
+                "weight_before_down MXFP8 recompute requires clamped=True"
+            )
+        arch = target_arch()
         if qdq_transposed:
-            check_requantized_target(True, target_arch())
-        self.clamped, self.qdq_transposed = clamped, qdq_transposed
-        self.module = load_kernel(_role("recompute_mxfp8", clamped, qdq=qdq_transposed))
+            check_requantized_target(True, arch)
+        if weight_before_down:
+            check_mxfp8_before_down_target(True, arch)
+        self.clamped = clamped
+        self.qdq_transposed = qdq_transposed
+        self.weight_before_down = weight_before_down
+        self.module = load_kernel(
+            _role(
+                "recompute_mxfp8",
+                clamped,
+                weight_before_down=weight_before_down,
+                qdq=qdq_transposed,
+            )
+        )
         self.layout_module = load_kernel("expert_layout")
         self._peer_tables = {}
         self._geometry = {}
@@ -3253,10 +3306,12 @@ class MoKRecomputeMXFP8:
         mini_size,
         *,
         layout=None,
+        weight_ptrs=None,
     ):
         import torch
 
         check_swiglu_limit(swiglu_limit, self.clamped)
+        _check_weight_ptrs(self.weight_before_down, weight_ptrs, x_ptrs)
         local_tokens, hidden = x.shape
         intermediate, experts = shared_gate.shape[0], counts.numel()
         capacity = peer_rank.numel()
@@ -3277,7 +3332,14 @@ class MoKRecomputeMXFP8:
         wu, wu_sc = _check_mxfp8_weight(
             tuple(routed_up[:2]), experts, intermediate, hidden, x.device
         )
-        (x_peers,) = _peer_table(self._peer_tables, x.device, x_ptrs)
+        if self.weight_before_down:
+            x_peers, weight_peers = _peer_table(
+                self._peer_tables, x.device, x_ptrs, weight_ptrs
+            )
+            wbd_kwargs = {"weight_peers": weight_peers}
+        else:
+            (x_peers,) = _peer_table(self._peer_tables, x.device, x_ptrs)
+            wbd_kwargs = {}
         bf16 = dict(device=x.device, dtype=torch.bfloat16)
         u8 = dict(device=x.device, dtype=torch.uint8)
         key = (
@@ -3375,6 +3437,7 @@ class MoKRecomputeMXFP8:
                 gate_ready=gate_ready,
                 hidden_ready=hidden_ready,
                 x_ready=x_ready,
+                **wbd_kwargs,
                 local_tokens=local_tokens,
                 hidden=hidden,
                 intermediate=intermediate,
@@ -3412,17 +3475,40 @@ class MoKBackwardMXFP8:
     program (or its recompute).
     """
 
-    def __init__(self, clamped=False, fp32_wgrad=False, qdq_transposed=False):
+    def __init__(
+        self,
+        clamped=False,
+        fp32_wgrad=False,
+        qdq_transposed=False,
+        *,
+        weight_before_down=False,
+    ):
         from .jit import load_kernel, target_arch
 
         if type(qdq_transposed) is not bool:
             raise TypeError("qdq_transposed must be a boolean")
+        if type(weight_before_down) is not bool:
+            raise TypeError("weight_before_down must be a boolean")
+        if weight_before_down and (not clamped or not fp32_wgrad):
+            raise ValueError(
+                "weight_before_down MXFP8 backward requires clamped=True and fp32_wgrad=True"
+            )
+        arch = target_arch()
         if qdq_transposed:
-            check_requantized_target(True, target_arch())
+            check_requantized_target(True, arch)
+        if weight_before_down:
+            check_mxfp8_before_down_target(True, arch)
         self.clamped, self.fp32_wgrad = clamped, fp32_wgrad
         self.qdq_transposed = qdq_transposed
+        self.weight_before_down = weight_before_down
         self.module = load_kernel(
-            _role("backward_mxfp8", clamped, fp32_wgrad, qdq=qdq_transposed)
+            _role(
+                "backward_mxfp8",
+                clamped,
+                fp32_wgrad,
+                weight_before_down=weight_before_down,
+                qdq=qdq_transposed,
+            )
         )
         self.zero_module = load_kernel("zero")
         self.layout_module = load_kernel("expert_layout")

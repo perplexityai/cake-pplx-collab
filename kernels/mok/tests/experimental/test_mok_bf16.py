@@ -2186,9 +2186,9 @@ def test_comm_split_follows_the_routed_precision():
         ((10, 3), 152, "mxfp8", 8, None),  # no MXFP8 shape row
         ((10, 3), 152, "mxfp8", 16, None),
         ((10, 3), 152, "mxfp8", 32, None),
-        ((10, 3), 152, "mxfp8", 64, None),
-        ((10, 3), 148, "mxfp8", 8, None),
-        ((10, 0), 148, "mxfp8", 8, None),
+        ((10, 3), 152, "mxfp8", 64, {(5120, 2304, 6): (40, 24)}),
+        ((10, 3), 148, "mxfp8", 8, {(5120, 2304, 6): (32, 20)}),
+        ((10, 0), 148, "mxfp8", 8, {(5120, 2304, 6): (32, 20)}),
         ((10, 0), 152, "mxfp8", 8, None),
         ((10, 0), 152, "mxfp8", 16, None),
         ((10, 0), 152, "mxfp8", 32, None),
@@ -2244,7 +2244,8 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
     assert api.SHAPE_COMM_SMS == {
         (10, 0): {
             148: {
-                "bf16": {8: {(4096, 1024, 10): (32, 40), (5120, 2304, 6): (20, 40)}}
+                "bf16": {8: {(4096, 1024, 10): (32, 40), (5120, 2304, 6): (20, 40)}},
+                "mxfp8": {8: {(5120, 2304, 6): (32, 20)}},
             },
             152: {
                 "bf16": {
@@ -2256,14 +2257,20 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
             },
         },
         (10, 3): {
-            148: {"bf16": {8: {(4096, 1024, 10): (56, 40)}}},
+            148: {
+                "bf16": {8: {(4096, 1024, 10): (56, 40)}},
+                "mxfp8": {8: {(5120, 2304, 6): (32, 20)}},
+            },
             152: {
                 "bf16": {
                     8: {(4096, 1024, 10): (56, 48)},
                     16: {(4096, 1024, 10): (56, 56)},
                     32: {(3584, 3072, 16): (20, 20), (4096, 1024, 10): (56, 56)},
                     64: {(4096, 1024, 10): (56, 56)},
-                }
+                },
+                "mxfp8": {
+                    64: {(5120, 2304, 6): (40, 24)},
+                },
             },
         },
         (10, 7): {
@@ -2341,11 +2348,11 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
         ((10, 3), 152, 8, (("bf16", 4096, 1024, 10, 56, 48),)),  # GB300 EP8
         ((10, 3), 152, 16, (("bf16", 4096, 1024, 10, 56, 56),)),  # GB300 EP16
         ((10, 3), 152, 32, (("bf16", 3584, 3072, 16, 20, 20), ("bf16", 4096, 1024, 10, 56, 56))),  # GB300 EP32
-        ((10, 3), 152, 64, (("bf16", 4096, 1024, 10, 56, 56),)),  # GB300 EP64
-        ((10, 3), 148, 8, (("bf16", 4096, 1024, 10, 56, 40),)),  # B300 EP8
+        ((10, 3), 152, 64, (("bf16", 4096, 1024, 10, 56, 56), ("mxfp8", 5120, 2304, 6, 40, 24))),  # GB300 EP64
+        ((10, 3), 148, 8, (("bf16", 4096, 1024, 10, 56, 40), ("mxfp8", 5120, 2304, 6, 32, 20))),  # B300 EP8
         ((10, 3), 152, 4, None),
         ((10, 3), 148, 4, None),
-        ((10, 0), 148, 8, (("bf16", 4096, 1024, 10, 32, 40), ("bf16", 5120, 2304, 6, 20, 40))),  # B200 EP8
+        ((10, 0), 148, 8, (("bf16", 4096, 1024, 10, 32, 40), ("bf16", 5120, 2304, 6, 20, 40), ("mxfp8", 5120, 2304, 6, 32, 20))),  # B200 EP8
         ((10, 0), 152, 8, (("bf16", 4096, 1024, 10, 56, 48),)),  # GB200 EP8
         ((10, 0), 152, 16, (("bf16", 4096, 1024, 10, 56, 48),)),  # GB200 EP16
         ((10, 0), 152, 32, (("bf16", 4096, 1024, 10, 64, 48),)),  # GB200 EP32
@@ -3227,18 +3234,22 @@ def test_source_split_defaults_resolve_the_measured_rows():
 
 
 def test_before_down_call_refusals_come_before_device_work(monkeypatch):
-    """Host only: with ``router_weight_position="before_down"`` plain SwiGLU (``swiglu_limit=None``), MXFP8 routed
-    weights and a recompute without the router weights are refused by every operation and ``prepare`` before any
-    copy, barrier or kernel load."""
+    """Host only: with ``router_weight_position="before_down"`` plain SwiGLU (``swiglu_limit=None``), a recompute
+    without the router weights, and MXFP8 routed weights on an unsupported target (``sm_107a``) are refused by every
+    operation and ``prepare`` before any copy, barrier or kernel load."""
     functional = object.__new__(backend.MoKFunctional)
     functional.local_experts = 4
     functional._validated = {}
     functional.router_weight_position = "before_down"
     functional.weight_before_down = True
+    functional.requantized = False
+    functional.group = None
+    functional.device = torch.device("cpu")
     functional._forward_kernels, functional._backward_kernels = {}, {}
     functional._recompute_kernels, functional._context_free_forward_kernels = {}, {}
     events = []
     _stub_loader(monkeypatch, events)
+    monkeypatch.setattr(jit, "target_arch", lambda device=None: "sm_107a")
     monkeypatch.setattr(
         backend.MoKFunctional, "_inputs", staticmethod(lambda *args: (None, 256))
     )
@@ -3261,10 +3272,10 @@ def test_before_down_call_refusals_come_before_device_work(monkeypatch):
         x_routed=x, gate_shared=x, gate_routed=x, up_shared=x, up_routed=x, hidden_shared=x, hidden_routed=x,
         schedule=schedule,
     )  # fmt: skip
-    plain, needs_bf16 = "requires swiglu_limit", "takes BF16 routed weights"
+    plain, no_mxfp8_arch = "requires swiglu_limit", "has no sm_107a MXFP8 build"
     with pytest.raises(ValueError, match=plain):
         functional.forward(None, None, schedule, x, scores, *shared, *routed)
-    with pytest.raises(ValueError, match=needs_bf16):
+    with pytest.raises(ValueError, match=no_mxfp8_arch):
         functional.forward(None, None, schedule, x, scores, *shared, *mxfp8, swiglu_limit=10.0)
     with pytest.raises(ValueError, match=plain):
         functional.recompute_forward_context(
@@ -3276,7 +3287,7 @@ def test_before_down_call_refusals_come_before_device_work(monkeypatch):
         )
     with pytest.raises(ValueError, match=plain):
         functional.backward(None, None, schedule, context, x, x, scores, *shared, *routed)
-    with pytest.raises(ValueError, match=needs_bf16):
+    with pytest.raises(ValueError, match=no_mxfp8_arch):
         functional.backward(
             None, None, schedule, context, x, x, scores, *shared, *mxfp8, swiglu_limit=10.0
         )

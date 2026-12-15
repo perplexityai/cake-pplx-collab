@@ -42,6 +42,7 @@ from ._kernels import (
     MoKRecomputeMXFP8,
     MoKScheduler,
     MoKSharedScale,
+    MXFP8_BEFORE_DOWN_TARGETS,
     SOURCE_SPLIT_UNIT,
     _ffi_stream,
     _recall,
@@ -443,10 +444,14 @@ class MoKFunctional:
                 "'after_down'"
             )
         if mxfp8:
-            raise ValueError(
-                "router_weight_position='before_down' takes BF16 routed weights; "
-                "MXFP8 routed weights run with 'after_down'"
-            )
+            from . import jit
+
+            arch = jit.target_arch(getattr(self, "device", None))
+            if arch not in MXFP8_BEFORE_DOWN_TARGETS:
+                raise ValueError(
+                    f"router_weight_position='before_down' with MXFP8 routed weights has no {arch} "
+                    f"MXFP8 build; use an {', '.join(MXFP8_BEFORE_DOWN_TARGETS)} device"
+                )
 
     def _kernels(self, swiglu_limit, mxfp8=False):
         """Kernel pair for (SwiGLU variant, routed precision); MXFP8 is native."""
@@ -458,10 +463,20 @@ class MoKFunctional:
                     "Call prepare() for this variant before CUDA Graph capture"
                 )
             if self.weight_before_down:
-                self._forward_kernels[key] = MoKForward(True, weight_before_down=True)
-                self._backward_kernels[key] = MoKBackward(
-                    True, True, weight_before_down=True
-                )
+                if mxfp8:
+                    self._forward_kernels[key] = MoKForwardMXFP8(
+                        True, self.requantized, weight_before_down=True
+                    )
+                    self._backward_kernels[key] = MoKBackwardMXFP8(
+                        True, True, self.requantized, weight_before_down=True
+                    )
+                else:
+                    self._forward_kernels[key] = MoKForward(
+                        True, weight_before_down=True
+                    )
+                    self._backward_kernels[key] = MoKBackward(
+                        True, True, weight_before_down=True
+                    )
                 return self._forward_kernels[key], self._backward_kernels[key]
             if self.group is not None:
                 situ_glu = self.activation == "situ_glu"
@@ -518,9 +533,14 @@ class MoKFunctional:
             if torch.cuda.is_available() and torch.cuda.is_current_stream_capturing():
                 raise RuntimeError("Call prepare_recompute() before CUDA Graph capture")
             if self.weight_before_down:
-                self._recompute_kernels[key] = MoKRecompute(
-                    True, weight_before_down=True
-                )
+                if mxfp8:
+                    self._recompute_kernels[key] = MoKRecomputeMXFP8(
+                        True, self.requantized, weight_before_down=True
+                    )
+                else:
+                    self._recompute_kernels[key] = MoKRecompute(
+                        True, weight_before_down=True
+                    )
             elif self.activation == "situ_glu":
                 self._recompute_kernels[key] = MoKRecompute(False, situ_glu=True)
             elif mxfp8:

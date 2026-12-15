@@ -18,8 +18,9 @@ Plain and clamped SwiGLU, BF16 or FP32 weight-gradient accumulation, and unequal
 counts per rank are supported. `prepare_mok_bf16(router_weight_position="before_down")` applies each route's
 FP32 router weight to the SwiGLU activation before the down projection (`h = BF16(w * a)`, an unweighted
 combine, router-weight gradient `dot(dh, a)`): top-k 6 over 384 routed experts at EP 4/8/16/32/64 (and top-k
-2 on the diagnostic layouts), clamped SwiGLU, FP32 weight gradients, BF16 routed weights, on `sm_100a`, `sm_103a`
-and `sm_107a`; `recompute_forward_context` then takes the router weights. The explicit modes
+2 on the diagnostic layouts), clamped SwiGLU, FP32 weight gradients, BF16 routed weights on `sm_100a`, `sm_103a`
+and `sm_107a` or MXFP8 routed weights (`mxfp8_transposed="source"` and `"requantized"`) on `sm_100a` and `sm_103a`;
+`recompute_forward_context` then takes the router weights. The explicit modes
 `router_weight_gradient="direct"` (a router-weight gradient `dot(dh, h)` from the unscaled `dy`, defined at a zero
 weight) and `shared_expert="scaled"` (a per-token FP32 shared-expert scale `s`, `y = s * S(x) + sum_k w_k E_k(x)`,
 with its gradient as a ninth `backward` item) run 512 routed experts at `(8, 64)`, `(16, 32)`, `(32, 16)` and `(64, 8)`,

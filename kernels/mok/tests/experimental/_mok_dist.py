@@ -1426,6 +1426,109 @@ def before_down_training(local_experts=None):
     return records
 
 
+def before_down_mxfp8_training(local_experts=None, transposed="requantized"):
+    """MXFP8 ``router_weight_position="before_down"`` (``blocks="32x32"``, ``mxfp8_transposed`` ``"source"`` or
+    ``"requantized"``) over changing source counts on one workspace: eager and CUDA Graph repeatability, communication
+    SM split invariance, recompute with ``router_weights`` matching saved-context backward bytes, ``"requantized"``
+    matching ``"source"`` on every output outside :data:`REQUANTIZED_CHANGES`, and accuracy judged against
+    ``_mok_naive``."""
+    _exact_matmul()
+    device = torch.device("cuda", torch.cuda.current_device())
+    rank, ep = dist.get_rank(), dist.get_world_size()
+    if local_experts is None:
+        local_experts = BEFORE_DOWN_DIST_LAYOUTS[ep][0]
+    topk = kernels.BEFORE_DOWN_LAYOUTS[(ep, local_experts)]
+    total_experts = ep * local_experts
+    requester = topk == 6
+    hidden, intermediate = BEFORE_DOWN_HIDDEN, BEFORE_DOWN_INTERMEDIATE
+    limit = R8_LIMIT if requester else LIMIT
+    steps = before_down_steps(ep)
+    if requester:
+        shared, global_routed, routed = _r8_weights(ep, local_experts, hidden, intermediate, device, R8_PINNED)
+    else:
+        shared, global_routed, routed = _weights(ep, local_experts, hidden, intermediate, device)
+    weights = (*shared, *routed)
+    mxfp8_weights = quantize_mok_mxfp8_weights(*routed, blocks="32x32")
+
+    def inputs(counts):
+        if requester:
+            return _r8_data(counts, hidden, topk, total_experts, device)
+        return _random_data(counts, hidden, topk, total_experts, device, weight_before_down=True)
+
+    source_capacity = max(max(counts) for counts in steps)
+    multiplier = bound_multiplier(_source_rows(source_capacity, topk), topk, ep, local_experts)
+    functional = prepare_mok_bf16(
+        ep_size=ep, local_experts=local_experts, topk=topk, clamped_swiglu=True, fp32_wgrad=True,
+        router_weight_position="before_down", mxfp8_transposed=transposed,
+    )  # fmt: skip
+    functional.prepare(limit, mxfp8=True)
+    functional.prepare_recompute(limit, mxfp8=True)
+    source_fn = None
+    if transposed == "requantized":
+        source_fn = prepare_mok_bf16(
+            ep_size=ep, local_experts=local_experts, topk=topk, clamped_swiglu=True, fp32_wgrad=True,
+            router_weight_position="before_down", mxfp8_transposed="source",
+        )  # fmt: skip
+        source_fn.prepare(limit, mxfp8=True)
+    config, workspace = create_mok_bf16_workspace(
+        group=dist.group.WORLD,
+        device=device,
+        num_local_tokens=steps[0][rank],
+        source_capacity=source_capacity,
+        hidden_size=hidden,
+        topk=topk,
+        fwd_num_comm_sms=8,
+        bwd_num_comm_sms=8,
+        minibatch_size=256,
+        macrobatch_size=768,
+        schedule_capacity_multiplier=multiplier,
+    )
+    accumulators = [torch.zeros(w.shape, device=device) for w in weights]
+    records = []
+    for index, counts in enumerate(steps):
+        torch.manual_seed(8393 + index)
+        data = inputs(counts)
+        start = sum(counts[:rank])
+        section = slice(start, start + counts[rank])
+        x, ids, scores, dy = (data[k][section].clone() for k in ("x", "expert_ids", "scores", "d_output"))
+        case = "counts-" + "-".join(map(str, counts))
+
+        def iteration(fn=functional, recompute=False, x=x, ids=ids, scores=scores, dy=dy, cfg=config):
+            return TrainingIteration(
+                cfg, workspace, x, ids, scores, dy, weights, functional=fn, swiglu_limit=limit,
+                mxfp8_weights=mxfp8_weights, recompute=recompute, accumulators=accumulators,
+            )  # fmt: skip
+
+        saved = iteration()
+        outputs = _snapshot(saved.run())
+        _contract(outputs, counts[rank], hidden, topk)
+        again = [_snapshot(saved.run()) for _ in range(REPEATS - 1)]
+        assert all(_same(outputs, other) for other in again), (rank, case, "eager repeat")
+        split = dataclasses.replace(
+            config, fwd_num_comm_sms=4 + 2 * (rank % 2), bwd_num_comm_sms=6 - 2 * (rank % 2), imbalance_comm_sms=None
+        )
+        split_out = _snapshot(iteration(cfg=split).run())
+        assert _same(outputs, split_out), (rank, case, "communication split")
+        dist.barrier()
+        rec_out = _snapshot(iteration(recompute=True).run())
+        assert _same(outputs, rec_out), (rank, case, "recompute")
+        dist.barrier()
+        if source_fn is not None:
+            src_out = _snapshot(iteration(fn=source_fn).run())
+            differs = [n for n, a, b in zip(RESULT_NAMES, outputs, src_out, strict=True) if not torch.equal(a, b)]
+            assert set(differs) <= set(REQUANTIZED_CHANGES), (rank, case, "source vs requantized", differs)
+            dist.barrier()
+        saved.capture()
+        replays = [_snapshot(saved.run()) for _ in range(REPEATS)]
+        assert all(_same(outputs, other) for other in replays), (rank, case, "graph replay")
+        dist.barrier()
+        records.append(dict(case=f"mxfp8-{transposed}-clamped-before-down-{case}", counts=counts))
+        del saved
+        torch.cuda.synchronize()
+        dist.barrier()
+    return records
+
+
 #: The fields of a forward context, shared and routed.
 CONTEXT_FIELDS = ("x_routed", "gate_shared", "gate_routed", "up_shared", "up_routed", "hidden_shared", "hidden_routed")
 

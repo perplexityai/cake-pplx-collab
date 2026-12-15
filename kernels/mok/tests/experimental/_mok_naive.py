@@ -323,14 +323,11 @@ def routed(
         raise ValueError(
             "The requantized token-direction copies have MXFP8 routed weights only"
         )
-    if weight_before_down and mx is not None:
-        raise ValueError("The router weight before the down projection has no MXFP8 form")
     if activation is not None and (mx is not None or weight_before_down):
         raise ValueError("SiTU-GLU has BF16 routed weights and the router weight after the down projection only")
     if direct and (mx is not None or weight_before_down):
         raise ValueError("The direct score-gradient alternative has BF16 routed weights and 'after_down' only")
     n, hidden_size = x_routes.shape
-    experts = (weights[0] if mx is None else mx["forward"][0][0]).shape[0]
     device = x_routes.device
     y_route = torch.zeros(n, hidden_size, dtype=dtype, device=device)
     dx_route = torch.zeros_like(y_route)
@@ -369,7 +366,7 @@ def routed(
                 dys = dy.double() * s.double()[:, None]
             else:
                 dys = (dy.float() * s[:, None]).bfloat16()
-            if weight_before_down:
+            if weight_before_down and mx is None:
                 route_weight = s.double() if dtype == ORACLE else s
                 out = mlp(x, [w[e] for w in weights], dys, limit, dtype, route_weight=route_weight)
                 y, dx, dws = out["y"], out["dx"], out["dw"]
@@ -381,6 +378,9 @@ def routed(
                 hidden_value, dh = out["hidden"], out["dh"]
                 d_gate, d_up, x_t = out["d_gate"], out["d_up"], x.to(dtype)
             else:
+                route_weight = (
+                    (s.double() if dtype == ORACLE else s) if weight_before_down else None
+                )
                 y, dx, dws, extra = _mx_expert(
                     x,
                     dys,
@@ -389,6 +389,7 @@ def routed(
                     limit,
                     dtype,
                     requantized,
+                    route_weight=route_weight,
                 )
                 hidden_value, dh = extra["hidden_ds"], extra["dh"]
                 d_gate, d_up, x_t = extra["d_gate_t"], extra["d_up_t"], extra["x_t"]
@@ -398,7 +399,7 @@ def routed(
             dx_route[index] = dx[valid]
             if weight_before_down:
                 # The score multiplies a before the down projection: d_scores = (dh * a).sum(-1).
-                d_scores[index] = out["d_route"][valid]
+                d_scores[index] = (extra["d_route"] if mx is not None else out["d_route"])[valid]
             else:
                 # d_scores of the standard form: (dY * y_e).sum(-1), dY the unweighted upstream gradient and y_e the
                 # expert's output as the backward holds it (with MXFP8 routed experts the backward's copy of Wd,
@@ -439,7 +440,7 @@ def routed(
     return result
 
 
-def _mx_expert(x, dys, fwd, bwd, limit, dtype, requantized=False):
+def _mx_expert(x, dys, fwd, bwd, limit, dtype, requantized=False, *, route_weight=None):
     """One MXFP8 routed expert on its padded segment (rows in schedule order): forward and backward in ``dtype``.
 
     ``fwd``: the dequantized forward weights ``(gate, up, down)`` (blocks along K); ``bwd``: the dequantized backward
@@ -459,6 +460,8 @@ def _mx_expert(x, dys, fwd, bwd, limit, dtype, requantized=False):
     gate, up = xn @ wg.T, xn @ wu.T
     gc, uc = _clamped(gate, up, limit)
     hidden = F.silu(gc) * uc
+    if route_weight is not None:
+        hidden = (hidden * route_weight[:, None]).to(dtype)
     if oracle:
         y = hidden @ wd.T
         dh = dys @ wd_b
@@ -469,9 +472,10 @@ def _mx_expert(x, dys, fwd, bwd, limit, dtype, requantized=False):
         # The backward reads the saved gate and up through the recipe.
         g, u = qdq(gate), qdq(up)
     g_c, u_c = _clamped(g, u, limit)
-    d_silu = dh * u_c
+    dh_act = (dh * route_weight[:, None]).to(dtype) if route_weight is not None else dh
+    d_silu = dh_act * u_c
     silu = F.silu(g_c)
-    d_up = dh * silu
+    d_up = dh_act * silu
     d_gate = torch.ops.aten.silu_backward(d_silu, g_c)
     if limit is not None:
         d_gate = d_gate * (g <= limit).to(dtype)
@@ -499,6 +503,8 @@ def _mx_expert(x, dys, fwd, bwd, limit, dtype, requantized=False):
         hidden_t=hidden_t,
         rows=dict(gate=gate, up=up, hidden=hidden),
     )
+    if route_weight is not None:
+        extra["d_route"] = (dh * hidden_ds).sum(-1)
     return y, dx, dws, extra
 
 

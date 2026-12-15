@@ -297,7 +297,6 @@ MXFP8_TRANSPOSED_REFUSALS = {
     "ep-type-first": ("after_down", 16.0, 16, 8, False, False, dict(mxfp8_transposed="fp8"), TypeError, "ep_size must be an int"),
     "value": ("after_down", 16, 16, 8, False, False, dict(mxfp8_transposed="fp8"), ValueError, "mxfp8_transposed must be one of"),
     "value-case": ("after_down", 16, 16, 8, False, False, dict(mxfp8_transposed="Requantized"), ValueError, "mxfp8_transposed must be one of"),
-    "before-down": ("before_down", 64, 6, 6, True, True, dict(mxfp8_transposed="requantized"), ValueError, "router_weight_position='after_down'; got 'before_down'"),
     "512-group": ("after_down", 8, 64, 10, False, True, dict(GROUP, mxfp8_transposed="requantized"), ValueError, "takes BF16 routed weights"),
     "896-group": ("after_down", 64, 14, 16, False, True, dict(GROUP, shared_expert="none", activation="situ_glu", mxfp8_transposed="requantized"), ValueError, "takes BF16 routed weights"),
     "512-layout": ("after_down", 8, 32, 10, False, True, dict(GROUP, mxfp8_transposed="requantized"), ValueError, "512 routed experts at top-k 10"),
@@ -362,3 +361,55 @@ def test_prepare_requantized_runs_mxfp8_routed_weights_only():
     assert default.mxfp8_transposed == "source"
     forward, backward = default._kernels(None, True)
     assert not forward.qdq_transposed and not backward.qdq_transposed
+
+
+def test_before_down_accepts_mxfp8_source_and_requantized():
+    """``router_weight_position="before_down"`` accepts both ``mxfp8_transposed="source"`` and ``"requantized"``
+    across all :data:`BEFORE_DOWN_LAYOUTS`, and on ``sm_100a``/``sm_103a`` loads the ``_wbd`` / ``_wbd_qdq``
+    MXFP8 forward, recompute and backward kernels."""
+    from cake_pplx._backends.cake_mok_bf16 import _kernels
+
+    for (ep, local_experts), topk in _kernels.BEFORE_DOWN_LAYOUTS.items():
+        for mode in _kernels.MXFP8_TRANSPOSED_MODES:
+            assert (
+                _kernels.check_configuration(
+                    ep,
+                    local_experts,
+                    topk,
+                    clamped_swiglu=True,
+                    fp32_wgrad=True,
+                    router_weight_position="before_down",
+                    mxfp8_transposed=mode,
+                )
+                is None
+            )
+    if not torch.cuda.is_available():
+        return
+    from cake_pplx._backends.cake_mok_bf16 import jit
+
+    arch = jit.target_arch()
+    for mode in _kernels.MXFP8_TRANSPOSED_MODES:
+        kwargs = dict(
+            ep_size=1,
+            local_experts=4,
+            topk=2,
+            clamped_swiglu=True,
+            fp32_wgrad=True,
+            router_weight_position="before_down",
+            mxfp8_transposed=mode,
+        )
+        if arch not in _kernels.MXFP8_BEFORE_DOWN_TARGETS:
+            if mode == "requantized":
+                with pytest.raises(ValueError, match=f"no {arch} build"):
+                    mok.prepare_mok_bf16(**kwargs)
+            else:
+                fn = mok.prepare_mok_bf16(**kwargs)
+                with pytest.raises(ValueError, match=f"no {arch} build"):
+                    fn.prepare(10.0, mxfp8=True)
+            continue
+        fn = mok.prepare_mok_bf16(**kwargs)
+        fwd, bwd = fn._kernels(10.0, True)
+        rec = fn._recompute_kernel(10.0, True)
+        want_qdq = mode == "requantized"
+        assert fwd.weight_before_down and bwd.weight_before_down and rec.weight_before_down
+        assert fwd.qdq_transposed is want_qdq and bwd.qdq_transposed is want_qdq and rec.qdq_transposed is want_qdq

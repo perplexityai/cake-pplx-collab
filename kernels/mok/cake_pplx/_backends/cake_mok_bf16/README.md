@@ -20,12 +20,14 @@ Shared-expert weight gradients remain source-rank local.
   every weight-gradient contribution into caller-owned FP32 accumulators.
 - **Unequal per-rank source counts**, including zero, as runtime inputs.
 - **Router weight before the down projection**
-  (`router_weight_position="before_down"`, SM100a, SM103a and SM107a): each
-  route's FP32 router weight `w` scales the SwiGLU activation `a` before the
-  down projection, `h = BF16(w * a)`, and the routed outputs are summed
-  unweighted; top-k 6 over 384 routed experts (`(4, 96)`, `(8, 48)`,
-  `(16, 24)`, `(32, 12)`, `(64, 6)`) and top-k 2 on the diagnostic layouts,
-  with clamped SwiGLU and FP32 weight-gradient accumulation (see Contract).
+  (`router_weight_position="before_down"`, SM100a, SM103a and SM107a for BF16;
+  SM100a and SM103a for MXFP8 with `mxfp8_transposed="source"` or
+  `"requantized"`): each route's FP32 router weight `w` scales the SwiGLU
+  activation `a` before the down projection, `h = BF16(w * a)`, and the routed
+  outputs are summed unweighted; top-k 6 over 384 routed experts (`(4, 96)`,
+  `(8, 48)`, `(16, 24)`, `(32, 12)`, `(64, 6)`) and top-k 2 on the diagnostic
+  layouts, with clamped SwiGLU and FP32 weight-gradient accumulation (see
+  Contract).
 - **Explicit modes** (`router_weight_gradient`, `shared_expert`, `activation`;
   defaults `"quotient"`, `"unscaled"`, `"swiglu"` keep every earlier bit):
   the direct router-weight gradient (`"direct"`: `dot(dh, h)` from the
