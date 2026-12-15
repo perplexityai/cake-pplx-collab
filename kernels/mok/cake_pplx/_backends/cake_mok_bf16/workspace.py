@@ -92,6 +92,15 @@ class MoKConfig:
     # row while the load is skewed. The split changes time only, never an
     # output bit.
     shape_comm_sms: tuple[tuple[str, int, int, int, int, int], ...] | None = None
+    # Auto fallback metadata populated by ``create_mok_bf16_workspace(...,
+    # fwd_num_comm_sms="auto", bwd_num_comm_sms="auto")``:
+    # ``(ep_size, capability, sm_count, has_bf16_comm_row, has_mxfp8_comm_row)``.
+    # When a launch has neither a ``shape_comm_sms`` row nor a ``COMM_SMS`` row
+    # for its routed precision, ``_comm_split`` derives a shape-aware split from
+    # ``resolve_fallback_comm_sms`` instead of falling back to factory 40 / 40.
+    auto_comm_fallback: (
+        tuple[int, tuple[int, int] | None, int | None, bool, bool] | None
+    ) = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,6 +183,9 @@ class MoKWorkspace:
     # x/combine buffers already require).
     launch_plans: dict = field(
         default_factory=dict, init=False, repr=False, compare=False
+    )
+    resolved_schedule: Any = field(
+        default=None, init=False, repr=False, compare=False
     )
 
 

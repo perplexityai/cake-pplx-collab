@@ -54,13 +54,16 @@ RE_EXPORTS = (
     "MXFP8_WEIGHT_BLOCKS",
     "ROUTER_WEIGHT_GRADIENTS",
     "ROUTER_WEIGHT_POSITIONS",
+    "ResolvedMoKSchedule",
     "SHAPE_COMM_SMS",
     "SHARED_EXPERT_MODES",
     "SOURCE_SPLIT_COMM_SMS",
     "SOURCE_SPLIT_THRESHOLD",
     "resolve_comm_sms",
+    "resolve_fallback_comm_sms",
     "resolve_imbalance_comm_sms",
     "resolve_imbalance_threshold",
+    "resolve_mok_schedule",
     "resolve_shape_comm_sms",
     "resolve_source_split_comm_sms",
 )
@@ -176,6 +179,81 @@ def test_quantize_phase_selective_modes_and_fp32_on_cpu():
         mok.quantize_mok_mxfp8_stack(g, blocks="32x32", direction=1)
     with pytest.raises(ValueError, match="direction must be one of"):
         mok.quantize_mok_mxfp8_stack(g, blocks="32x32", direction="sideways")
+
+
+def test_resolved_schedule_and_fallback_api():
+    """Host-only: ``resolve_mok_schedule`` & ``resolve_fallback_comm_sms`` follow table > fallback > factory
+    precedence, never override measured rows, expose read-only metadata, and match ``_comm_split``."""
+    from types import SimpleNamespace
+    from cake_pplx._backends.cake_mok_bf16 import backend, workspace as ws_mod
+
+    # 1. Explicit measured shape row -> source="shape_table"
+    s_b200_ds = mok.resolve_mok_schedule(
+        "bf16",
+        8,
+        hidden_size=5120,
+        intermediate_size=2304,
+        topk=6,
+        capability=(10, 0),
+        sm_count=148,
+        minibatch_size="auto",
+        macrobatch_size=262144,
+        num_local_tokens=65536,
+    )
+    assert isinstance(s_b200_ds, mok.ResolvedMoKSchedule)
+    assert s_b200_ds.source == "shape_table"
+    assert (s_b200_ds.fwd_num_comm_sms, s_b200_ds.bwd_num_comm_sms) == (20, 20)
+    assert s_b200_ds.minibatch_size == 8192
+    assert s_b200_ds.for_launch("mxfp8", 2304) == (32, 24, "shape_table")
+    d = s_b200_ds.as_dict()
+    assert d["source"] == "shape_table" and d["minibatch_size"] == 8192
+
+    # 2. Unmeasured GB200 EP64 wide-I shape -> principled fallback (NOT 40/40!)
+    s_gb200 = mok.resolve_mok_schedule(
+        "bf16",
+        64,
+        hidden_size=6144,
+        intermediate_size=2048,
+        topk=8,
+        capability=(10, 0),
+        sm_count=152,
+    )
+    assert s_gb200.source == "fallback"
+    assert (s_gb200.fwd_num_comm_sms, s_gb200.bwd_num_comm_sms) == (22, 24)
+    assert s_gb200.for_launch("mxfp8", 2048) == (36, 28, "fallback")
+
+    # 3. Verify _comm_split matches ResolvedMoKSchedule.for_launch for fallback & shape rows!
+    cfg = ws_mod.MoKConfig(
+        fwd_num_comm_sms=40,
+        bwd_num_comm_sms=40,
+        bf16_comm_sms=(40, 40),
+        mxfp8_comm_sms=(40, 40),
+        shape_comm_sms=s_gb200.shape_comm_sms or None,
+        auto_comm_fallback=(64, (10, 0), 152, False, False),
+    )
+    fake_ws = SimpleNamespace(hidden_size=6144, topk=8)
+    assert backend.MoKFunctional._comm_split(None, cfg, fake_ws, False, 2048) == (22, 24)
+    assert backend.MoKFunctional._comm_split(None, cfg, fake_ws, True, 2048) == (36, 28)
+
+    # 4. Explicit integer counts override auto cleanly -> source="explicit"
+    s_exp = mok.resolve_mok_schedule(
+        "bf16",
+        8,
+        hidden_size=5120,
+        intermediate_size=2304,
+        topk=6,
+        capability=(10, 0),
+        sm_count=148,
+        fwd_num_comm_sms=20,
+        bwd_num_comm_sms=16,
+        minibatch_size=8192,
+    )
+    assert (s_exp.fwd_num_comm_sms, s_exp.bwd_num_comm_sms, s_exp.source) == (20, 16, "explicit")
+    assert s_exp.for_launch("mxfp8", 2304) == (20, 16, "explicit")
+
+    # 5. Immutability
+    with pytest.raises((AttributeError, TypeError)):
+        s_exp.fwd_num_comm_sms = 12
 
 
 @pytest.mark.parametrize(

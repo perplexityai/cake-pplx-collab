@@ -67,6 +67,26 @@ class MoKSourceWorkspace:
     def source_capacity(self):
         return self.storage.num_local_tokens
 
+    @property
+    def resolved_schedule(self):
+        """Read-only ``ResolvedMoKSchedule`` resolved when this workspace was created."""
+        return self.storage.resolved_schedule
+
+    def resolve_launch_schedule(self, precision="bf16", intermediate_size=None):
+        """Return ``(fwd_comm_sms, bwd_comm_sms, source)`` for a launch on this workspace."""
+        sched = self.storage.resolved_schedule
+        if sched is None:
+            raise ValueError(
+                "Workspace was not created through create_mok_bf16_workspace; "
+                "use resolve_mok_schedule(...) directly"
+            )
+        return sched.for_launch(
+            precision,
+            intermediate_size,
+            hidden_size=self.storage.hidden_size,
+            topk=self.storage.topk,
+        )
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class MoKSourceSchedule(native.MoKSchedule):
@@ -1279,6 +1299,7 @@ class MoKFunctional:
             base = tuple(routed)
         else:
             base = (config.fwd_num_comm_sms, config.bwd_num_comm_sms)
+        matched_shape = False
         if config.shape_comm_sms and intermediate is not None:
             key = (
                 "mxfp8" if mxfp8 else "bf16",
@@ -1289,7 +1310,27 @@ class MoKFunctional:
             for row in config.shape_comm_sms:
                 if tuple(row[:4]) == key:
                     base = tuple(row[4:])
+                    matched_shape = True
                     break
+        if (
+            not matched_shape
+            and intermediate is not None
+            and config.auto_comm_fallback is not None
+        ):
+            ep_size, cap, sm_count, has_bf16, has_mxfp8 = config.auto_comm_fallback
+            has_row = has_mxfp8 if mxfp8 else has_bf16
+            if not has_row and sm_count is not None:
+                from .api import resolve_fallback_comm_sms
+
+                base = resolve_fallback_comm_sms(
+                    "mxfp8" if mxfp8 else "bf16",
+                    ep_size,
+                    workspace.hidden_size,
+                    intermediate,
+                    workspace.topk,
+                    capability=cap,
+                    sm_count=sm_count,
+                )
         if config.imbalance_comm_sms is None:
             return base
         capturing = torch.cuda.is_current_stream_capturing()

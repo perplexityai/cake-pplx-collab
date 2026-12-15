@@ -6,6 +6,8 @@ The public, experimental-marked entry points are re-exported by
 :mod:`cake_pplx.cake_mok_det_train`; this module imports nothing outside this package.
 """
 
+from dataclasses import dataclass
+
 from . import _kernels
 
 MOK_PRECISIONS = ("bf16", "mxfp8")
@@ -368,12 +370,19 @@ _FACTORY_COMM_SMS = (40, 40)
 SHAPE_COMM_SMS = {
     (10, 0): {
         148: {
-            "bf16": {8: {(4096, 1024, 10): (32, 40), (5120, 2304, 6): (20, 40)}},
+            "bf16": {
+                8: {
+                    (4096, 1024, 10): (32, 40),
+                    (4096, 2048, 8): (20, 20),
+                    (5120, 2304, 6): (20, 20),
+                    (6144, 2048, 8): (20, 24),
+                }
+            },
             "mxfp8": {
                 4: {(4096, 2048, 8): (32, 28), (6144, 2048, 8): (32, 28)},
                 8: {
                     (4096, 2048, 8): (32, 32),
-                    (5120, 2304, 6): (32, 20),
+                    (5120, 2304, 6): (32, 24),
                     (6144, 2048, 8): (40, 32),
                 },
             },
@@ -389,11 +398,18 @@ SHAPE_COMM_SMS = {
     },
     (10, 3): {
         148: {
-            "bf16": {8: {(4096, 1024, 10): (56, 40)}},
+            "bf16": {
+                8: {
+                    (4096, 1024, 10): (56, 40),
+                    (4096, 2048, 8): (20, 20),
+                    (5120, 2304, 6): (20, 20),
+                    (6144, 2048, 8): (20, 24),
+                }
+            },
             "mxfp8": {
                 8: {
                     (4096, 2048, 8): (32, 32),
-                    (5120, 2304, 6): (32, 20),
+                    (5120, 2304, 6): (32, 24),
                     (6144, 2048, 8): (40, 32),
                 }
             },
@@ -403,10 +419,10 @@ SHAPE_COMM_SMS = {
                 8: {(4096, 1024, 10): (56, 48)},
                 16: {(4096, 1024, 10): (56, 56)},
                 32: {(3584, 3072, 16): (20, 20), (4096, 1024, 10): (56, 56)},
-                64: {(4096, 1024, 10): (56, 56)},
+                64: {(4096, 1024, 10): (56, 56), (5120, 2304, 6): (24, 20)},
             },
             "mxfp8": {
-                64: {(5120, 2304, 6): (40, 24)},
+                64: {(5120, 2304, 6): (44, 24)},
             },
         },
     },
@@ -415,7 +431,10 @@ SHAPE_COMM_SMS = {
             "bf16": {
                 4: {(4096, 1024, 8): (48, 40)},
                 8: {(4096, 1024, 10): (72, 60)},
-            }
+            },
+            "mxfp8": {
+                4: {(4096, 2048, 8): (56, 48), (6144, 2048, 8): (56, 48)},
+            },
         }
     },
 }
@@ -473,6 +492,18 @@ def resolve_imbalance_comm_sms(precision, device=None):
     capability = tuple(torch.cuda.get_device_capability(device))
     sm_count = int(torch.cuda.get_device_properties(device).multi_processor_count)
     return IMBALANCE_COMM_SMS.get(capability, {}).get(sm_count, {}).get(precision)
+
+
+def _device_key(device=None):
+    """Return ``(compute_capability, multi_processor_count)`` for ``device`` (or current CUDA device)."""
+    import torch
+
+    if device is None:
+        device = torch.cuda.current_device()
+    return (
+        tuple(torch.cuda.get_device_capability(device)),
+        int(torch.cuda.get_device_properties(device).multi_processor_count),
+    )
 
 
 def resolve_comm_sms(precision, ep_size, device=None):
@@ -694,6 +725,325 @@ def prepare_mok_bf16(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ResolvedMoKSchedule:
+    """Read-only view of the communication and batching schedule resolved for a workspace.
+
+    Exposed as ``workspace.resolved_schedule`` and returned by :func:`resolve_mok_schedule`,
+    so callers can log and checkpoint the exact split without duplicating table rules.
+    """
+
+    precision: str
+    ep_size: int
+    capability: tuple[int, int] | None
+    sm_count: int | None
+    hidden_size: int | None
+    intermediate_size: int | None
+    topk: int | None
+    fwd_num_comm_sms: int
+    bwd_num_comm_sms: int
+    source: str
+    bf16_comm_sms: tuple[int, int]
+    mxfp8_comm_sms: tuple[int, int]
+    shape_comm_sms: tuple[tuple[str, int, int, int, int, int], ...]
+    imbalance_comm_sms: tuple[int, int] | None
+    imbalance_threshold: float | None
+    source_split_comm_sms: int | None
+    source_split_threshold: float | None
+    minibatch_size: int
+    macrobatch_size: int
+    _auto_fallback: tuple[int, tuple[int, int] | None, int | None, bool, bool] | None = None
+
+    def for_launch(
+        self,
+        precision: str,
+        intermediate_size: int | None = None,
+        *,
+        hidden_size: int | None = None,
+        topk: int | None = None,
+    ) -> tuple[int, int, str]:
+        """Resolve ``(fwd_comm_sms, bwd_comm_sms, source)`` for one launch, mirroring ``_comm_split``."""
+        if precision not in MOK_PRECISIONS:
+            raise ValueError(
+                f"precision must be one of {MOK_PRECISIONS}, got {precision!r}"
+            )
+        h = self.hidden_size if hidden_size is None else hidden_size
+        i = self.intermediate_size if intermediate_size is None else intermediate_size
+        k = self.topk if topk is None else topk
+        if self.shape_comm_sms and h is not None and i is not None and k is not None:
+            key = (precision, h, i, k)
+            for row in self.shape_comm_sms:
+                if tuple(row[:4]) == key:
+                    return int(row[4]), int(row[5]), "shape_table"
+        if self._auto_fallback is not None:
+            ep, cap, sm, has_bf16, has_mxfp8 = self._auto_fallback
+            has_row = has_mxfp8 if precision == "mxfp8" else has_bf16
+            if has_row:
+                pair = self.mxfp8_comm_sms if precision == "mxfp8" else self.bf16_comm_sms
+                return int(pair[0]), int(pair[1]), "comm_table"
+            if h is not None and i is not None and k is not None and sm is not None:
+                fwd, bwd = resolve_fallback_comm_sms(
+                    precision, ep, h, i, k, capability=cap, sm_count=sm
+                )
+                return fwd, bwd, "fallback"
+            pair = self.mxfp8_comm_sms if precision == "mxfp8" else self.bf16_comm_sms
+            return int(pair[0]), int(pair[1]), "factory"
+        pair = self.mxfp8_comm_sms if precision == "mxfp8" else self.bf16_comm_sms
+        return int(pair[0]), int(pair[1]), "explicit"
+
+    def as_dict(self):
+        """JSON-friendly dict for trainer logging / checkpoint metadata."""
+        return {
+            "precision": self.precision,
+            "ep_size": self.ep_size,
+            "capability": list(self.capability) if self.capability is not None else None,
+            "sm_count": self.sm_count,
+            "hidden_size": self.hidden_size,
+            "intermediate_size": self.intermediate_size,
+            "topk": self.topk,
+            "fwd_num_comm_sms": self.fwd_num_comm_sms,
+            "bwd_num_comm_sms": self.bwd_num_comm_sms,
+            "source": self.source,
+            "bf16_comm_sms": list(self.bf16_comm_sms),
+            "mxfp8_comm_sms": list(self.mxfp8_comm_sms),
+            "shape_comm_sms": [list(row) for row in self.shape_comm_sms],
+            "imbalance_comm_sms": (
+                list(self.imbalance_comm_sms) if self.imbalance_comm_sms is not None else None
+            ),
+            "imbalance_threshold": self.imbalance_threshold,
+            "source_split_comm_sms": self.source_split_comm_sms,
+            "source_split_threshold": self.source_split_threshold,
+            "minibatch_size": self.minibatch_size,
+            "macrobatch_size": self.macrobatch_size,
+        }
+
+
+def _even_comm_sms(raw: float, sm_count: int) -> int:
+    """Round ``raw`` to an even integer in ``[12, sm_count // 2]``."""
+    upper = max(12, (sm_count // 2) & ~1)
+    rounded = int(round(raw / 2.0)) * 2
+    return max(12, min(upper, rounded))
+
+
+def resolve_fallback_comm_sms(
+    precision,
+    ep_size,
+    hidden_size,
+    intermediate_size,
+    topk,
+    *,
+    device=None,
+    capability=None,
+    sm_count=None,
+):
+    """Documented heuristic ``(forward, backward)`` communication-SM split for configurations
+    without an explicit ``SHAPE_COMM_SMS`` or ``COMM_SMS`` row.
+
+    Derived from measured B200 / GB200 / B300 / GB300 / VR200 splits:
+    - Narrow-I shapes (``I <= 1280``, high NVLink-bytes-per-FLOP) allocate ~35% / ~30–34%
+      of SMs in BF16 and ~40% / ~34% in MXFP8.
+    - Compute-rich wide-I shapes (``I >= 1536``, such as 4096/2048/8, 6144/2048/8,
+      5120/2304/6) allocate ~14% / ~16% of SMs in BF16 (e.g. 20–22 / 24 on 148–152 SMs)
+      and ~24% / ~19% in MXFP8 (e.g. 36 / 28 on 148–152 SMs), avoiding the over-provisioned
+      40 / 40 factory split while never overriding any measured table row.
+    """
+    if precision not in MOK_PRECISIONS:
+        raise ValueError(
+            f"precision must be one of {MOK_PRECISIONS}, got {precision!r}"
+        )
+    if type(ep_size) is not int or ep_size <= 0:
+        raise ValueError(f"ep_size must be a positive integer, got {ep_size!r}")
+    if (
+        type(hidden_size) is not int
+        or hidden_size <= 0
+        or type(intermediate_size) is not int
+        or intermediate_size <= 0
+        or type(topk) is not int
+        or topk <= 0
+    ):
+        raise ValueError("hidden_size, intermediate_size and topk must be positive integers")
+    if sm_count is None:
+        _, sm_count = _device_key(device)
+    if precision == "bf16":
+        if intermediate_size <= 1280:
+            fwd_frac = 0.35
+            bwd_frac = 0.34 if ep_size >= 16 else 0.30
+        elif sm_count >= 180:
+            fwd_frac = 0.19
+            bwd_frac = 0.19
+        else:
+            fwd_frac = 0.14
+            bwd_frac = 0.16
+    else:
+        if intermediate_size <= 1280:
+            fwd_frac = 0.40
+            bwd_frac = 0.34
+        elif sm_count >= 180:
+            fwd_frac = 0.26
+            bwd_frac = 0.23
+        else:
+            fwd_frac = 0.24
+            bwd_frac = 0.19
+    return _even_comm_sms(fwd_frac * sm_count, sm_count), _even_comm_sms(
+        bwd_frac * sm_count, sm_count
+    )
+
+
+def resolve_mok_schedule(
+    precision,
+    ep_size,
+    *,
+    hidden_size=None,
+    intermediate_size=None,
+    topk=None,
+    device=None,
+    capability=None,
+    sm_count=None,
+    fwd_num_comm_sms="auto",
+    bwd_num_comm_sms="auto",
+    imbalance_comm_sms="auto",
+    imbalance_threshold="auto",
+    source_split_comm_sms="auto",
+    source_split_threshold=SOURCE_SPLIT_THRESHOLD,
+    minibatch_size=4096,
+    macrobatch_size=131072,
+    num_local_tokens=None,
+):
+    """Resolve the complete read-only :class:`ResolvedMoKSchedule` without creating a workspace.
+
+    Pure host-callable when ``capability`` and ``sm_count`` are given (no GPU or process
+    group needed); otherwise reads them from ``device`` (or the current CUDA device).
+    """
+    if precision not in MOK_PRECISIONS:
+        raise ValueError(
+            f"precision must be one of {MOK_PRECISIONS}, got {precision!r}"
+        )
+    if type(ep_size) is not int or ep_size <= 0:
+        raise ValueError(f"ep_size must be a positive integer, got {ep_size!r}")
+    auto = (fwd_num_comm_sms == "auto", bwd_num_comm_sms == "auto")
+    if any(auto) and not all(auto):
+        raise ValueError(
+            'fwd_num_comm_sms and bwd_num_comm_sms must both be "auto" or both '
+            "be communication-SM counts"
+        )
+    if capability is None or sm_count is None:
+        dev_cap, dev_sm = _device_key(device)
+        if capability is None:
+            capability = dev_cap
+        if sm_count is None:
+            sm_count = dev_sm
+    else:
+        capability = tuple(capability)
+    resolved_mb = (
+        8192
+        if minibatch_size == "auto"
+        and ep_size <= 8
+        and num_local_tokens is not None
+        and num_local_tokens >= 32768
+        and macrobatch_size % 8192 == 0
+        else (4096 if minibatch_size == "auto" else minibatch_size)
+    )
+    if all(auto):
+        bf16_row = COMM_SMS.get(capability, {}).get(sm_count, {}).get("bf16", {}).get(ep_size)
+        mxfp8_row = COMM_SMS.get(capability, {}).get(sm_count, {}).get("mxfp8", {}).get(ep_size)
+        bf16_pair = bf16_row or _FACTORY_COMM_SMS
+        mxfp8_pair = mxfp8_row or _FACTORY_COMM_SMS
+        shape_rows = tuple(
+            (routed, *shape, *split)
+            for routed in MOK_PRECISIONS
+            for shape, split in sorted(
+                (
+                    SHAPE_COMM_SMS.get(capability, {})
+                    .get(sm_count, {})
+                    .get(routed, {})
+                    .get(ep_size)
+                    or {}
+                ).items()
+            )
+        )
+        auto_fb = (ep_size, capability, sm_count, bf16_row is not None, mxfp8_row is not None)
+    else:
+        bf16_pair = (int(fwd_num_comm_sms), int(bwd_num_comm_sms))
+        mxfp8_pair = bf16_pair
+        shape_rows = ()
+        auto_fb = None
+    if isinstance(imbalance_comm_sms, str):
+        if imbalance_comm_sms != "auto":
+            raise ValueError(
+                'imbalance_comm_sms must be "auto", None or a (forward, backward) pair'
+            )
+        imbalance_comm_sms = (
+            IMBALANCE_COMM_SMS.get(capability, {}).get(sm_count, {}).get(precision)
+        )
+    elif imbalance_comm_sms is not None:
+        imbalance_comm_sms = tuple(imbalance_comm_sms)
+    if isinstance(imbalance_threshold, str):
+        if imbalance_threshold != "auto":
+            raise ValueError('imbalance_threshold must be "auto" or a number')
+        imbalance_threshold = (
+            IMBALANCE_DEVICE_THRESHOLDS.get(capability, {})
+            .get(sm_count, {})
+            .get(precision, IMBALANCE_THRESHOLDS[precision])
+        )
+    if isinstance(source_split_comm_sms, str):
+        if source_split_comm_sms != "auto":
+            raise ValueError('source_split_comm_sms must be "auto", None or a count')
+        source_split_comm_sms = (
+            SOURCE_SPLIT_COMM_SMS.get(capability, {}).get(sm_count, {}).get(ep_size)
+        )
+    prelim = ResolvedMoKSchedule(
+        precision=precision,
+        ep_size=ep_size,
+        capability=capability,
+        sm_count=sm_count,
+        hidden_size=hidden_size,
+        intermediate_size=intermediate_size,
+        topk=topk,
+        fwd_num_comm_sms=0,
+        bwd_num_comm_sms=0,
+        source="",
+        bf16_comm_sms=bf16_pair,
+        mxfp8_comm_sms=mxfp8_pair,
+        shape_comm_sms=shape_rows,
+        imbalance_comm_sms=imbalance_comm_sms,
+        imbalance_threshold=imbalance_threshold if imbalance_comm_sms is not None else None,
+        source_split_comm_sms=source_split_comm_sms,
+        source_split_threshold=(
+            source_split_threshold if source_split_comm_sms is not None else None
+        ),
+        minibatch_size=resolved_mb,
+        macrobatch_size=macrobatch_size,
+        _auto_fallback=auto_fb,
+    )
+    fwd, bwd, src = prelim.for_launch(
+        precision, intermediate_size, hidden_size=hidden_size, topk=topk
+    )
+    return ResolvedMoKSchedule(
+        precision=precision,
+        ep_size=ep_size,
+        capability=capability,
+        sm_count=sm_count,
+        hidden_size=hidden_size,
+        intermediate_size=intermediate_size,
+        topk=topk,
+        fwd_num_comm_sms=fwd,
+        bwd_num_comm_sms=bwd,
+        source=src,
+        bf16_comm_sms=bf16_pair,
+        mxfp8_comm_sms=mxfp8_pair,
+        shape_comm_sms=shape_rows,
+        imbalance_comm_sms=imbalance_comm_sms,
+        imbalance_threshold=imbalance_threshold if imbalance_comm_sms is not None else None,
+        source_split_comm_sms=source_split_comm_sms,
+        source_split_threshold=(
+            source_split_threshold if source_split_comm_sms is not None else None
+        ),
+        minibatch_size=resolved_mb,
+        macrobatch_size=macrobatch_size,
+        _auto_fallback=auto_fb,
+    )
+
+
 def create_mok_bf16_workspace(
     *,
     group,
@@ -831,13 +1181,29 @@ def create_mok_bf16_workspace(
         raise ValueError('source_split_comm_sms must be "auto", None or a count')
     routed_comm_sms = {}
     shape_comm_sms = None
+    auto_comm_fallback = None
+    cap = sm_count = None
+    ep_size = None
+    if minibatch_size == "auto":
+        import torch.distributed as dist
+
+        if ep_size is None:
+            ep_size = dist.get_world_size(group)
+        minibatch_size = (
+            8192
+            if ep_size <= 8 and num_local_tokens >= 32768 and macrobatch_size % 8192 == 0
+            else 4096
+        )
     if all(auto):
         import torch.distributed as dist
 
         ep_size = dist.get_world_size(group)
+        cap, sm_count = _device_key(device)
+        bf16_row = resolve_comm_sms("bf16", ep_size, device)
+        mxfp8_row = resolve_comm_sms("mxfp8", ep_size, device)
         routed_comm_sms = {
-            routed: resolve_comm_sms(routed, ep_size, device) or _FACTORY_COMM_SMS
-            for routed in MOK_PRECISIONS
+            "bf16": bf16_row or _FACTORY_COMM_SMS,
+            "mxfp8": mxfp8_row or _FACTORY_COMM_SMS,
         }
         fwd_num_comm_sms, bwd_num_comm_sms = routed_comm_sms[precision]
         shape_comm_sms = (
@@ -850,6 +1216,13 @@ def create_mok_bf16_workspace(
             )
             or None
         )
+        auto_comm_fallback = (
+            ep_size,
+            cap,
+            sm_count,
+            bf16_row is not None,
+            mxfp8_row is not None,
+        )
     if isinstance(imbalance_comm_sms, str):
         imbalance_comm_sms = resolve_imbalance_comm_sms(precision, device)
     if isinstance(imbalance_threshold, str):
@@ -861,9 +1234,9 @@ def create_mok_bf16_workspace(
     if isinstance(source_split_comm_sms, str):
         import torch.distributed as dist
 
-        source_split_comm_sms = resolve_source_split_comm_sms(
-            dist.get_world_size(group), device
-        )
+        if ep_size is None:
+            ep_size = dist.get_world_size(group)
+        source_split_comm_sms = resolve_source_split_comm_sms(ep_size, device)
     config = MoKConfig(
         fwd_num_comm_sms=fwd_num_comm_sms,
         bwd_num_comm_sms=bwd_num_comm_sms,
@@ -877,8 +1250,9 @@ def create_mok_bf16_workspace(
         bf16_comm_sms=routed_comm_sms.get("bf16"),
         mxfp8_comm_sms=routed_comm_sms.get("mxfp8"),
         shape_comm_sms=shape_comm_sms,
+        auto_comm_fallback=auto_comm_fallback,
     )
-    return config, create_source_workspace(
+    workspace = create_source_workspace(
         config,
         group,
         device=device,
@@ -887,6 +1261,71 @@ def create_mok_bf16_workspace(
         topk=topk,
         source_capacity=source_capacity,
     )
+    if hasattr(workspace, "storage"):
+        ws_ep = ep_size if ep_size is not None else workspace.storage.ep_size
+        if cap is None or sm_count is None:
+            try:
+                cap, sm_count = _device_key(device)
+            except Exception:
+                cap, sm_count = None, None
+        bf_pair = routed_comm_sms.get("bf16", (fwd_num_comm_sms, bwd_num_comm_sms))
+        mx_pair = routed_comm_sms.get("mxfp8", (fwd_num_comm_sms, bwd_num_comm_sms))
+        prelim = ResolvedMoKSchedule(
+            precision=precision,
+            ep_size=ws_ep,
+            capability=cap,
+            sm_count=sm_count,
+            hidden_size=hidden_size,
+            intermediate_size=None,
+            topk=topk,
+            fwd_num_comm_sms=fwd_num_comm_sms,
+            bwd_num_comm_sms=bwd_num_comm_sms,
+            source="explicit" if auto_comm_fallback is None else "comm_table",
+            bf16_comm_sms=bf_pair,
+            mxfp8_comm_sms=mx_pair,
+            shape_comm_sms=shape_comm_sms or (),
+            imbalance_comm_sms=imbalance_comm_sms,
+            imbalance_threshold=(
+                imbalance_threshold if imbalance_comm_sms is not None else None
+            ),
+            source_split_comm_sms=source_split_comm_sms,
+            source_split_threshold=(
+                source_split_threshold if source_split_comm_sms is not None else None
+            ),
+            minibatch_size=minibatch_size,
+            macrobatch_size=macrobatch_size,
+            _auto_fallback=auto_comm_fallback,
+        )
+        fwd_r, bwd_r, src_r = prelim.for_launch(
+            precision, None, hidden_size=hidden_size, topk=topk
+        )
+        workspace.storage.resolved_schedule = ResolvedMoKSchedule(
+            precision=precision,
+            ep_size=ws_ep,
+            capability=cap,
+            sm_count=sm_count,
+            hidden_size=hidden_size,
+            intermediate_size=None,
+            topk=topk,
+            fwd_num_comm_sms=fwd_r,
+            bwd_num_comm_sms=bwd_r,
+            source=src_r,
+            bf16_comm_sms=bf_pair,
+            mxfp8_comm_sms=mx_pair,
+            shape_comm_sms=shape_comm_sms or (),
+            imbalance_comm_sms=imbalance_comm_sms,
+            imbalance_threshold=(
+                imbalance_threshold if imbalance_comm_sms is not None else None
+            ),
+            source_split_comm_sms=source_split_comm_sms,
+            source_split_threshold=(
+                source_split_threshold if source_split_comm_sms is not None else None
+            ),
+            minibatch_size=minibatch_size,
+            macrobatch_size=macrobatch_size,
+            _auto_fallback=auto_comm_fallback,
+        )
+    return config, workspace
 
 
 def quantize_mok_mxfp8_weights(gate, up, down=None, *, blocks="1x32", mode="both"):
