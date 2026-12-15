@@ -39,6 +39,7 @@ ENTRY_POINTS = (
     "prepare_mok_bf16",
     "create_mok_bf16_workspace",
     "quantize_mok_mxfp8_weights",
+    "quantize_mok_mxfp8_stack",
 )
 RE_EXPORTS = (
     "ACTIVATIONS",
@@ -120,13 +121,61 @@ def test_argument_errors_of_the_package_surface_unchanged():
 
 
 def test_quantize_blocks_default_to_1x32():
-    """``quantize_mok_mxfp8_weights`` takes the weights positionally and ``blocks`` as a keyword only, defaulting to
-    ``"1x32"`` (the earlier bytes), the first of :data:`MXFP8_WEIGHT_BLOCKS`."""
+    """``quantize_mok_mxfp8_weights`` takes the weights positionally and ``blocks`` / ``mode`` as keyword only,
+    defaulting to ``"1x32"`` and ``"both"``."""
     parameters = inspect.signature(mok.quantize_mok_mxfp8_weights).parameters
-    assert list(parameters) == ["gate", "up", "down", "blocks"]
+    assert list(parameters) == ["gate", "up", "down", "blocks", "mode"]
     assert parameters["blocks"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["mode"].kind is inspect.Parameter.KEYWORD_ONLY
     assert mok.MXFP8_WEIGHT_BLOCKS == ("1x32", "32x32")
     assert parameters["blocks"].default == mok.MXFP8_WEIGHT_BLOCKS[0]
+    assert parameters["mode"].default == "both"
+    stack_params = inspect.signature(mok.quantize_mok_mxfp8_stack).parameters
+    assert list(stack_params) == ["weight", "blocks", "direction"]
+    assert stack_params["blocks"].default == "32x32"
+    assert stack_params["direction"].default == "both"
+
+
+def test_quantize_phase_selective_modes_and_fp32_on_cpu():
+    """Phase-selective ``mode`` and single-stack ``direction`` match ``mode="both"`` bit-for-bit on BF16 and FP32."""
+    import torch
+
+    n = 2 * 128 * 256
+    g = torch.linspace(-2.5, 2.5, n, dtype=torch.bfloat16).reshape(2, 128, 256).contiguous()
+    u = torch.linspace(-1.7, 3.1, n, dtype=torch.bfloat16).reshape(2, 128, 256).contiguous()
+    d = torch.linspace(-3.3, 1.9, n, dtype=torch.bfloat16).reshape(2, 256, 128).contiguous()
+    d[0, 3, 5] = float("inf")
+    u[1, 7, 9] = float("nan")
+    fwd_ref, bwd_ref = mok.quantize_mok_mxfp8_weights(g, u, d, blocks="32x32", mode="both")
+    fwd_only = mok.quantize_mok_mxfp8_weights(g, u, d, blocks="32x32", mode="forward")
+    rec_only = mok.quantize_mok_mxfp8_weights(g, u, blocks="32x32", mode="recompute")
+    bwd_only = mok.quantize_mok_mxfp8_weights(g, u, d, blocks="32x32", mode="backward")
+    for p1, p2 in zip(fwd_only, fwd_ref, strict=True):
+        assert torch.equal(p1[0].view(torch.uint8), p2[0].view(torch.uint8))
+        assert torch.equal(p1[1], p2[1])
+    for p1, p2 in zip(rec_only, fwd_ref[:2], strict=True):
+        assert torch.equal(p1[0].view(torch.uint8), p2[0].view(torch.uint8))
+        assert torch.equal(p1[1], p2[1])
+    for t1, t2 in zip(bwd_only, bwd_ref, strict=True):
+        for a, b in zip(t1, t2, strict=True):
+            assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+    # Single-stack + FP32
+    f32 = torch.linspace(-4.0, 4.0, n, dtype=torch.float32).reshape(2, 128, 256).contiguous()
+    s_b = mok.quantize_mok_mxfp8_stack(f32, blocks="32x32", direction="both")
+    s_f = mok.quantize_mok_mxfp8_stack(f32.bfloat16(), blocks="32x32", direction="forward")
+    s_t = mok.quantize_mok_mxfp8_stack(f32.bfloat16(), blocks="32x32", direction="transposed")
+    assert torch.equal(s_b[0].view(torch.uint8), s_f[0].view(torch.uint8))
+    assert torch.equal(s_b[1], s_f[1])
+    assert torch.equal(s_b[2].view(torch.uint8), s_t[0].view(torch.uint8))
+    assert torch.equal(s_b[3], s_t[1])
+    with pytest.raises(TypeError, match="mode must be a string"):
+        mok.quantize_mok_mxfp8_weights(g, u, d, blocks="32x32", mode=1)
+    with pytest.raises(ValueError, match="mode must be one of"):
+        mok.quantize_mok_mxfp8_weights(g, u, d, blocks="32x32", mode="invalid")
+    with pytest.raises(TypeError, match="direction must be a string"):
+        mok.quantize_mok_mxfp8_stack(g, blocks="32x32", direction=1)
+    with pytest.raises(ValueError, match="direction must be one of"):
+        mok.quantize_mok_mxfp8_stack(g, blocks="32x32", direction="sideways")
 
 
 @pytest.mark.parametrize(

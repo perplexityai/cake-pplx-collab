@@ -453,17 +453,20 @@ def test_context_free_forward_arguments_are_checked_before_device_work(monkeypat
     shared = [torch.zeros(256, 256, **options) for _ in range(3)]
     data = torch.zeros(4, 256, 256, dtype=torch.uint8)
     mxfp8 = [(data, torch.zeros(64, dtype=torch.uint8)) for _ in range(3)]
+    from cake_pplx._backends.cake_mok_bf16 import jit
+
+    monkeypatch.setattr(jit, "target_arch", lambda device=None: "sm_107a")
     with pytest.raises(TypeError, match="save_context must be a boolean"):
         functional.forward(None, None, None, x, None, *shared, *mxfp8, save_context=0)
-    with pytest.raises(ValueError, match="save_context=False requires BF16"):
+    with pytest.raises(ValueError, match="save_context=False with MXFP8 routed weights has no sm_107a"):
         functional.forward(
             None, None, None, x, None, *shared, *mxfp8, save_context=False
         )
     with pytest.raises(TypeError, match="save_context must be a boolean"):
         functional.prepare(None, save_context="no")
-    with pytest.raises(ValueError, match="save_context=False requires BF16"):
+    with pytest.raises(ValueError, match="save_context=False with MXFP8 routed weights has no sm_107a"):
         functional.prepare(None, True, save_context=False)
-    assert events == ["kernels"]  # prepare compiles the MXFP8 pair, then refuses
+    assert events == ["kernels"]  # prepare compiles the MXFP8 pair, then refuses on sm_107a
 
 
 @pytest.mark.parametrize("ep,experts", SCHEDULER_LAYOUTS)
@@ -2003,7 +2006,8 @@ def test_imbalance_comm_sms_defaults_keep_the_fixed_split():
         ((10, 3), 152, "bf16", 64, (20, 24)),
         ((10, 3), 152, "bf16", 1, None),  # unmeasured group size: factory split
         ((10, 3), 160, "mxfp8", 8, None),  # other GB300 SM count: factory split
-        ((10, 0), 148, "mxfp8", 8, None),  # B200: the imbalance switch instead
+        ((10, 0), 148, "mxfp8", 8, (36, 28)),  # B200 EP8 MXFP8
+        ((10, 0), 148, "mxfp8", 4, (32, 28)),  # B200 EP4 MXFP8
         ((10, 0), 152, "mxfp8", 8, None),  # GB200
         ((10, 0), 148, "bf16", 8, None),  # B200 EP8: slower from 2.0x skew
         ((10, 0), 148, "bf16", 4, None),
@@ -2015,7 +2019,7 @@ def test_imbalance_comm_sms_defaults_keep_the_fixed_split():
         ((10, 3), 148, "bf16", 8, (24, 40)),  # B300 EP8: fixed, no imbalance row
         ((10, 3), 148, "bf16", 4, None),
         ((10, 3), 148, "bf16", 16, None),
-        ((10, 3), 148, "mxfp8", 8, None),  # the MXFP8 key: factory split
+        ((10, 3), 148, "mxfp8", 8, (36, 28)),  # B300 EP8 MXFP8
         ((10, 7), 160, "mxfp8", 8, None),
         ((10, 7), 212, "mxfp8", 8, (60, 60)),  # Rubin, EP8 across two nodes
         ((10, 7), 212, "mxfp8", 16, None),
@@ -2055,8 +2059,11 @@ def test_comm_sms_defaults_resolve_the_measured_rows():
     assert facade["bwd_num_comm_sms"].default == "auto"
     assert api._FACTORY_COMM_SMS == (40, 40)
     assert api.COMM_SMS == {
+        (10, 0): {
+            148: {"mxfp8": {4: (32, 28), 8: (36, 28)}},
+        },
         (10, 3): {
-            148: {"bf16": {8: (24, 40)}},
+            148: {"bf16": {8: (24, 40)}, "mxfp8": {8: (36, 28)}},
             152: {
                 "bf16": {
                     4: (20, 24),
@@ -2090,11 +2097,11 @@ def test_comm_sms_defaults_resolve_the_measured_rows():
     "capability,sm_count,ep_size,precision,expected",
     [
         # (fwd_num_comm_sms / bwd_num_comm_sms, bf16_comm_sms, mxfp8_comm_sms)
-        ((10, 0), 148, 8, "bf16", ((40, 40), (40, 40), (40, 40))),  # B200 EP8
-        ((10, 3), 148, 8, "mxfp8", ((40, 40), (24, 40), (40, 40))),  # B300 EP8
-        ((10, 0), 148, 4, "bf16", ((40, 40), (40, 40), (40, 40))),
+        ((10, 0), 148, 8, "bf16", ((40, 40), (40, 40), (36, 28))),  # B200 EP8
+        ((10, 3), 148, 8, "mxfp8", ((36, 28), (24, 40), (36, 28))),  # B300 EP8
+        ((10, 0), 148, 4, "bf16", ((40, 40), (40, 40), (32, 28))),
         ((10, 0), 152, 4, "bf16", ((40, 40), (40, 40), (40, 40))),  # GB200 EP4
-        ((10, 3), 148, 8, "bf16", ((24, 40), (24, 40), (40, 40))),  # B300 EP8
+        ((10, 3), 148, 8, "bf16", ((24, 40), (24, 40), (36, 28))),  # B300 EP8
         ((10, 3), 152, 4, "bf16", ((20, 24), (20, 24), (40, 40))),  # GB300 EP4
         ((10, 3), 152, 8, "bf16", ((20, 24), (20, 24), (44, 36))),  # GB300 EP8
         ((10, 3), 152, 8, "mxfp8", ((44, 36), (20, 24), (44, 36))),
@@ -2187,8 +2194,9 @@ def test_comm_split_follows_the_routed_precision():
         ((10, 3), 152, "mxfp8", 16, None),
         ((10, 3), 152, "mxfp8", 32, None),
         ((10, 3), 152, "mxfp8", 64, {(5120, 2304, 6): (40, 24)}),
-        ((10, 3), 148, "mxfp8", 8, {(5120, 2304, 6): (32, 20)}),
-        ((10, 0), 148, "mxfp8", 8, {(5120, 2304, 6): (32, 20)}),
+        ((10, 3), 148, "mxfp8", 8, {(4096, 2048, 8): (32, 32), (5120, 2304, 6): (32, 20), (6144, 2048, 8): (40, 32)}),
+        ((10, 0), 148, "mxfp8", 4, {(4096, 2048, 8): (32, 28), (6144, 2048, 8): (32, 28)}),
+        ((10, 0), 148, "mxfp8", 8, {(4096, 2048, 8): (32, 32), (5120, 2304, 6): (32, 20), (6144, 2048, 8): (40, 32)}),
         ((10, 0), 152, "mxfp8", 8, None),
         ((10, 0), 152, "mxfp8", 16, None),
         ((10, 0), 152, "mxfp8", 32, None),
@@ -2245,7 +2253,14 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
         (10, 0): {
             148: {
                 "bf16": {8: {(4096, 1024, 10): (32, 40), (5120, 2304, 6): (20, 40)}},
-                "mxfp8": {8: {(5120, 2304, 6): (32, 20)}},
+                "mxfp8": {
+                    4: {(4096, 2048, 8): (32, 28), (6144, 2048, 8): (32, 28)},
+                    8: {
+                        (4096, 2048, 8): (32, 32),
+                        (5120, 2304, 6): (32, 20),
+                        (6144, 2048, 8): (40, 32),
+                    },
+                },
             },
             152: {
                 "bf16": {
@@ -2259,7 +2274,13 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
         (10, 3): {
             148: {
                 "bf16": {8: {(4096, 1024, 10): (56, 40)}},
-                "mxfp8": {8: {(5120, 2304, 6): (32, 20)}},
+                "mxfp8": {
+                    8: {
+                        (4096, 2048, 8): (32, 32),
+                        (5120, 2304, 6): (32, 20),
+                        (6144, 2048, 8): (40, 32),
+                    }
+                },
             },
             152: {
                 "bf16": {
@@ -2349,14 +2370,40 @@ def test_shape_comm_sms_rows_are_the_measured_table(monkeypatch):
         ((10, 3), 152, 16, (("bf16", 4096, 1024, 10, 56, 56),)),  # GB300 EP16
         ((10, 3), 152, 32, (("bf16", 3584, 3072, 16, 20, 20), ("bf16", 4096, 1024, 10, 56, 56))),  # GB300 EP32
         ((10, 3), 152, 64, (("bf16", 4096, 1024, 10, 56, 56), ("mxfp8", 5120, 2304, 6, 40, 24))),  # GB300 EP64
-        ((10, 3), 148, 8, (("bf16", 4096, 1024, 10, 56, 40), ("mxfp8", 5120, 2304, 6, 32, 20))),  # B300 EP8
+        (
+            (10, 3),
+            148,
+            8,
+            (
+                ("bf16", 4096, 1024, 10, 56, 40),
+                ("mxfp8", 4096, 2048, 8, 32, 32),
+                ("mxfp8", 5120, 2304, 6, 32, 20),
+                ("mxfp8", 6144, 2048, 8, 40, 32),
+            ),
+        ),  # B300 EP8
         ((10, 3), 152, 4, None),
         ((10, 3), 148, 4, None),
-        ((10, 0), 148, 8, (("bf16", 4096, 1024, 10, 32, 40), ("bf16", 5120, 2304, 6, 20, 40), ("mxfp8", 5120, 2304, 6, 32, 20))),  # B200 EP8
+        (
+            (10, 0),
+            148,
+            8,
+            (
+                ("bf16", 4096, 1024, 10, 32, 40),
+                ("bf16", 5120, 2304, 6, 20, 40),
+                ("mxfp8", 4096, 2048, 8, 32, 32),
+                ("mxfp8", 5120, 2304, 6, 32, 20),
+                ("mxfp8", 6144, 2048, 8, 40, 32),
+            ),
+        ),  # B200 EP8
         ((10, 0), 152, 8, (("bf16", 4096, 1024, 10, 56, 48),)),  # GB200 EP8
         ((10, 0), 152, 16, (("bf16", 4096, 1024, 10, 56, 48),)),  # GB200 EP16
         ((10, 0), 152, 32, (("bf16", 4096, 1024, 10, 64, 48),)),  # GB200 EP32
-        ((10, 0), 148, 4, None),
+        (
+            (10, 0),
+            148,
+            4,
+            (("mxfp8", 4096, 2048, 8, 32, 28), ("mxfp8", 6144, 2048, 8, 32, 28)),
+        ),  # B200 EP4
         ((10, 0), 148, 16, None),
         ((10, 0), 148, 32, None),
         ((10, 0), 152, 4, (("bf16", 6144, 2048, 8, 18, 40),)),  # GB200 EP4

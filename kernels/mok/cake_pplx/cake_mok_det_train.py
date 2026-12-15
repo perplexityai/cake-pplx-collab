@@ -342,25 +342,14 @@ def create_mok_bf16_workspace(
 
 
 @cake_api
-def quantize_mok_mxfp8_weights(gate, up, down, *, blocks="1x32"):
-    """Prequantize BF16 routed expert weights for native MXFP8 MoK training.
+def quantize_mok_mxfp8_weights(gate, up, down=None, *, blocks="1x32", mode="both"):
+    """Prequantize routed expert weights for native MXFP8 MoK training.
 
     ``gate``/``up`` are ``[E_local, I, H]`` and ``down`` is ``[E_local, H, I]``
-    BF16 tensors. Uses the MoK MXFP8 recipe (32-element UE8M0 blocks along
-    the reduction dimension, E4M3 data, tensor-core scale tiles) in both
-    operand orientations. Returns ``(forward_weights, backward_weights)``:
-    pass ``forward_weights`` as the routed gate/up/down arguments of
-    ``forward`` (and its first two entries to ``recompute_forward_context``)
-    and ``backward_weights`` to ``backward``. Requantize after every weight
-    update; weight gradients are returned in BF16 (or FP32 accumulators).
-    ``blocks`` (one of :data:`MXFP8_WEIGHT_BLOCKS`) selects the elements that
-    share a scale byte: ``"1x32"`` (default) 32 consecutive elements along each
-    layout's reduction dimension; ``"32x32"`` each 32 x 32 block of a weight,
-    with the recipe's byte of the block's largest magnitude, so that each
-    transposed pair holds the forward pair's codes transposed and both
-    dequantize to the same values (the tiles repeat a block's byte for its 32
-    rows or columns). A ``blocks`` that is not a ``str`` raises ``TypeError``
-    and an unknown one ``ValueError``, before any tensor is read.
+    (optional when ``mode="recompute"``). ``blocks="32x32"`` accepts BF16 or
+    FP32 inputs and runs a single-pass fused CUDA quantizer/transposer/scale-tile
+    kernel on GPU. ``mode`` selects ``"both"`` (default), ``"forward"``,
+    ``"recompute"``, or ``"backward"``.
     """
     from ._backends.cake_mok_bf16 import api as _api
 
@@ -369,4 +358,13 @@ def quantize_mok_mxfp8_weights(gate, up, down, *, blocks="1x32"):
         up,
         down,
         blocks=blocks,
+        mode=mode,
     )
+
+
+@cake_api
+def quantize_mok_mxfp8_stack(weight, *, blocks="32x32", direction="both"):
+    """Quantize one ``[M, N]`` or ``[E_local, M, N]`` routed weight stack in the MoK MXFP8 recipe."""
+    from ._backends.cake_mok_bf16 import api as _api
+
+    return _api.quantize_mok_mxfp8_stack(weight, blocks=blocks, direction=direction)

@@ -111,6 +111,7 @@ MXFP8_TRANSPOSED_MODES = ("source", "requantized")
 MXFP8_REQUANTIZED_TARGETS = ("sm_100a", "sm_103a")
 # Targets with the MXFP8 router-weight-before-down kernels (``_wbd`` / ``_wbd_qdq``).
 MXFP8_BEFORE_DOWN_TARGETS = ("sm_100a", "sm_103a")
+MXFP8_NOCTX_TARGETS = ("sm_100a", "sm_103a")
 
 
 @dataclass(frozen=True)
@@ -381,6 +382,16 @@ def check_mxfp8_before_down_target(weight_before_down, arch):
         raise ValueError(
             "router_weight_position='before_down' with MXFP8 routed weights has no "
             f"{arch} build in this package; use an {targets} device"
+        )
+
+
+def check_mxfp8_noctx_target(noctx, arch):
+    """Refuse context-free MXFP8 forward on a target without ``_noctx`` builds."""
+    if noctx and arch not in MXFP8_NOCTX_TARGETS:
+        targets = " or ".join(MXFP8_NOCTX_TARGETS)
+        raise ValueError(
+            f"save_context=False with MXFP8 routed weights has no {arch} build in "
+            f"this package; use an {targets} device"
         )
 
 
@@ -2999,13 +3010,22 @@ class MoKForwardMXFP8:
     default program's, bit for bit.
     """
 
-    def __init__(self, clamped=False, qdq_transposed=False, *, weight_before_down=False):
+    def __init__(
+        self,
+        clamped=False,
+        qdq_transposed=False,
+        *,
+        weight_before_down=False,
+        context=True,
+    ):
         from .jit import load_kernel, target_arch
 
         if type(qdq_transposed) is not bool:
             raise TypeError("qdq_transposed must be a boolean")
         if type(weight_before_down) is not bool:
             raise TypeError("weight_before_down must be a boolean")
+        if type(context) is not bool:
+            raise TypeError("context must be a boolean")
         if weight_before_down and not clamped:
             raise ValueError(
                 "weight_before_down MXFP8 forward requires clamped=True"
@@ -3015,20 +3035,24 @@ class MoKForwardMXFP8:
             check_requantized_target(True, arch)
         if weight_before_down:
             check_mxfp8_before_down_target(True, arch)
+        if not context:
+            check_mxfp8_noctx_target(True, arch)
         self.clamped = clamped
         self.qdq_transposed = qdq_transposed
         self.weight_before_down = weight_before_down
+        self.context = context
         self.module = load_kernel(
             _role(
                 "forward_mxfp8",
                 clamped,
+                noctx=not context,
                 weight_before_down=weight_before_down,
-                qdq=qdq_transposed,
+                qdq=qdq_transposed and context,
             )
         )
         self.multimacro_module = (
             load_kernel(_role("forward_mxfp8", clamped) + "_multimacro")
-            if arch == "sm_107a" and not weight_before_down
+            if arch == "sm_107a" and context and not weight_before_down
             else None
         )
         self.layout_module = load_kernel("expert_layout")
@@ -3125,25 +3149,40 @@ class MoKForwardMXFP8:
         m_tiles, h_tiles, i_tiles = g.m_tiles, g.h_tiles, g.i_tiles
         x_q = torch.empty((macro_size, hidden), **bytes_)
         x_sc = torch.empty((m_tiles, h_tiles, 32, 16), **bytes_)
-        x_t = torch.empty((hidden, macro_size), **bytes_)
-        x_sc_t = torch.empty((h_tiles, m_tiles, 32, 16), **bytes_)
-        gate_shared = torch.empty((local_tokens, intermediate), **options)
-        up_shared, hidden_shared = (
-            torch.empty_like(gate_shared),
-            torch.empty_like(gate_shared),
-        )
+        hidden_shared = torch.empty((local_tokens, intermediate), **options)
         gate_routed = torch.empty((macro_size, intermediate), **options)
         up_routed = torch.empty_like(gate_routed)
-        gate_q = torch.empty((macro_size, intermediate), **bytes_)
-        up_q = torch.empty((macro_size, intermediate), **bytes_)
-        gate_sc = torch.empty((m_tiles, i_tiles, 32, 16), **bytes_)
-        up_sc = torch.empty_like(gate_sc)
         hidden_q = torch.empty((macro_size, intermediate), **bytes_)
         hidden_sc = torch.empty((m_tiles, i_tiles, 32, 16), **bytes_)
-        hidden_t = torch.empty((intermediate, macro_size), **bytes_)
-        hidden_sc_t = torch.empty((i_tiles, m_tiles, 32, 16), **bytes_)
         y_shared = torch.empty_like(x)
         y_routed = torch.empty((macro_size, hidden), **options)
+        if self.context:
+            x_t = torch.empty((hidden, macro_size), **bytes_)
+            x_sc_t = torch.empty((h_tiles, m_tiles, 32, 16), **bytes_)
+            gate_shared = torch.empty((local_tokens, intermediate), **options)
+            up_shared = torch.empty_like(gate_shared)
+            gate_q = torch.empty((macro_size, intermediate), **bytes_)
+            up_q = torch.empty((macro_size, intermediate), **bytes_)
+            gate_sc = torch.empty((m_tiles, i_tiles, 32, 16), **bytes_)
+            up_sc = torch.empty_like(gate_sc)
+            hidden_t = torch.empty((intermediate, macro_size), **bytes_)
+            hidden_sc_t = torch.empty((i_tiles, m_tiles, 32, 16), **bytes_)
+            ctx_kwargs = dict(
+                gate_shared_out=gate_shared,
+                up_shared_out=up_shared,
+                x_t_store=x_t,
+                x_sc_t_store=x_sc_t,
+                gate_q_store=gate_q,
+                gate_sc_store=gate_sc,
+                up_q_store=up_q,
+                up_sc_store=up_sc,
+                hidden_t_store=hidden_t,
+                hidden_sc_t_store=hidden_sc_t,
+            )
+        else:
+            x_t = x_sc_t = gate_shared = up_shared = None
+            gate_q = up_q = gate_sc = up_sc = hidden_t = hidden_sc_t = None
+            ctx_kwargs = {}
         rows = g.shared_rows + g.routed_rows
         # combine_next holds two launch-wide words. Word 0 is the final-combine
         # task counter, which the communication CTAs share with the compute
@@ -3173,15 +3212,11 @@ class MoKForwardMXFP8:
                 wg_shared=shared_gate.unsqueeze(0),
                 wu_shared=shared_up.unsqueeze(0),
                 wd_shared=shared_down.unsqueeze(0),
-                gate_shared_out=gate_shared,
-                up_shared_out=up_shared,
                 hidden_shared_out=hidden_shared,
                 hidden_shared_in=hidden_shared,
                 y_shared=y_shared,
                 x_q_store=x_q,
                 x_sc_store=x_sc,
-                x_t_store=x_t,
-                x_sc_t_store=x_sc_t,
                 x_q=x_q,
                 x_sc=x_sc,
                 wg_q=wg,
@@ -3192,16 +3227,10 @@ class MoKForwardMXFP8:
                 wd_sc=wd_sc,
                 gate_routed_out=gate_routed,
                 up_routed_out=up_routed,
-                gate_q_store=gate_q,
-                gate_sc_store=gate_sc,
-                up_q_store=up_q,
-                up_sc_store=up_sc,
                 gate_routed_in=gate_routed,
                 up_routed_in=up_routed,
                 hidden_q_store=hidden_q,
                 hidden_sc_store=hidden_sc,
-                hidden_t_store=hidden_t,
-                hidden_sc_t_store=hidden_sc_t,
                 hidden_q=hidden_q,
                 hidden_sc=hidden_sc,
                 y_routed=y_routed,
@@ -3212,6 +3241,145 @@ class MoKForwardMXFP8:
                 schedule_token=peer_token,
                 num_tokens=num_tokens,
                 counts=layout,
+                gate_ready=gate_ready,
+                hidden_ready=hidden_ready,
+                x_ready=x_ready,
+                y_ready=y_ready,
+                y_done=y_done,
+                combine_next=combine_next.view(torch.uint32),
+                **ctx_kwargs,
+                **wbd_kwargs,
+                local_tokens=local_tokens,
+                hidden=hidden,
+                intermediate=intermediate,
+                experts=experts,
+                topk=topk,
+                comm_sms=comm_sms,
+                macro_size=macro_size,
+                mini_size=mini_size,
+                swiglu_limit=0.0 if swiglu_limit is None else float(swiglu_limit),
+                mini_tasks_div=g.mini_tasks_div,
+                minis_per_macro_div=g.minis_per_macro_div,
+                gate_col_blocks_div=g.gate_col_blocks_div,
+                down_col_blocks_div=g.down_col_blocks_div,
+            )
+        if not self.context:
+            return (None, None, None, None, None, None, None, y_shared, y_routed)
+        # Native MXFP8 context: transposed x and activation for the weight
+        # gradients, E4M3 gate/up for SwiGLU backward, BF16 shared tensors.
+        return (
+            (x_t, x_sc_t),
+            gate_shared,
+            (gate_q, gate_sc),
+            up_shared,
+            (up_q, up_sc),
+            hidden_shared,
+            (hidden_t, hidden_sc_t),
+            y_shared,
+            y_routed,
+        )
+
+    def plan(
+        self,
+        x,
+        x_ptrs,
+        combine_ptrs,
+        intermediate,
+        experts,
+        capacity,
+        topk,
+        swiglu_limit,
+        comm_sms,
+        macro_size,
+        mini_size,
+        *,
+        weight_ptrs=None,
+        multimacro=False,
+    ):
+        """Validated launch plan for one MXFP8 forward geometry (with or without context)."""
+        import torch
+
+        check_swiglu_limit(swiglu_limit, self.clamped)
+        _check_weight_ptrs(self.weight_before_down, weight_ptrs, x_ptrs)
+        module = self.multimacro_module if multimacro else self.module
+        if module is None:
+            raise ValueError(
+                "The multimacro MXFP8 forward is generated for sm_107a only"
+            )
+        local_tokens, hidden = x.shape
+        if (
+            x.dtype != torch.bfloat16
+            or local_tokens % 256
+            or hidden % 512
+            or intermediate % 256
+            or macro_size % mini_size
+            or mini_size % 256
+            or comm_sms <= 0
+            or comm_sms % 2
+        ):
+            raise ValueError("MoK MXFP8 tile and communication geometry is required")
+        if self.weight_before_down:
+            x_peers, y_peers, weight_peers = _peer_table(
+                self._peer_tables, x.device, x_ptrs, combine_ptrs, weight_ptrs
+            )
+            wbd_kwargs = {"weight_peers": weight_peers}
+        else:
+            x_peers, y_peers = _peer_table(
+                self._peer_tables, x.device, x_ptrs, combine_ptrs
+            )
+            wbd_kwargs = {}
+        key = (
+            local_tokens,
+            hidden,
+            intermediate,
+            capacity,
+            macro_size,
+            mini_size,
+            experts,
+            x.device,
+        )
+        g = _recall(self._geometry, key)
+        if g is None:
+            g = _remember(
+                self._geometry,
+                key,
+                _forward_mxfp8_geometry(*key[:6], mxfp8_tile_cols(x.device)),
+            )
+        rows = g.shared_rows + g.routed_rows
+        slab, (x_ready, gate_ready, hidden_ready, y_ready, y_done, combine_next) = (
+            _counter_slab(
+                x.device,
+                g.minis,
+                rows * (intermediate // 256),
+                rows,
+                g.minis,
+                capacity // 128,
+                2,
+            )
+        )
+        ctx_names = (
+            (
+                "gate_shared_out",
+                "up_shared_out",
+                "x_t_store",
+                "x_sc_t_store",
+                "gate_q_store",
+                "gate_sc_store",
+                "up_q_store",
+                "up_sc_store",
+                "hidden_t_store",
+                "hidden_sc_t_store",
+            )
+            if self.context
+            else ()
+        )
+        return _Plan(
+            module,
+            (2 * (g.shared_tasks + g.minis * g.mini_tasks) + comm_sms, 1, 1),
+            dict(
+                x_shared=x,
+                x_peers=x_peers,
+                y_peers=y_peers,
                 gate_ready=gate_ready,
                 hidden_ready=hidden_ready,
                 x_ready=x_ready,
@@ -3232,9 +3400,148 @@ class MoKForwardMXFP8:
                 minis_per_macro_div=g.minis_per_macro_div,
                 gate_col_blocks_div=g.gate_col_blocks_div,
                 down_col_blocks_div=g.down_col_blocks_div,
+            ),
+            (
+                ("hidden_shared_out", "hidden_shared_in"),
+                "y_shared",
+                ("x_q_store", "x_q"),
+                ("x_sc_store", "x_sc"),
+                ("gate_routed_out", "gate_routed_in"),
+                ("up_routed_out", "up_routed_in"),
+                ("hidden_q_store", "hidden_q"),
+                ("hidden_sc_store", "hidden_sc"),
+                ("y_routed", "y_routed_ptr"),
+                *ctx_names,
+                "wg_shared",
+                "wu_shared",
+                "wd_shared",
+                "wg_q",
+                "wg_sc",
+                "wu_q",
+                "wu_sc",
+                "wd_q",
+                "wd_sc",
+                "schedule_rank",
+                "schedule_token",
+                "num_tokens",
+                "counts",
+            ),
+            slab=slab,
+            extra=(
+                x,
+                experts,
+                hidden,
+                intermediate,
+                macro_size,
+                g.m_tiles,
+                g.h_tiles,
+                g.i_tiles,
+                3 * experts + capacity // 256,
+                self.context,
+            ),
+        )
+
+    @staticmethod
+    def launch_planned(
+        plan,
+        shared_gate,
+        routed_gate,
+        shared_up,
+        routed_up,
+        shared_down,
+        routed_down,
+        peer_rank,
+        peer_token,
+        num_tokens,
+        layout,
+        owner_routes=None,
+    ):
+        """Launch a planned MXFP8 forward (with or without context)."""
+        import torch
+
+        (
+            x,
+            experts,
+            hidden,
+            intermediate,
+            macro_size,
+            m_tiles,
+            h_tiles,
+            i_tiles,
+            layout_numel,
+            context,
+        ) = plan.extra
+        if layout.numel() != layout_numel:
+            raise ValueError("layout does not match the schedule geometry")
+        dev = x.device
+        wg, wg_sc = _check_mxfp8_weight(routed_gate, experts, intermediate, hidden, dev)
+        wu, wu_sc = _check_mxfp8_weight(routed_up, experts, intermediate, hidden, dev)
+        wd, wd_sc = _check_mxfp8_weight(routed_down, experts, hidden, intermediate, dev)
+        bf16 = dict(device=dev, dtype=torch.bfloat16)
+        u8 = dict(device=dev, dtype=torch.uint8)
+        hidden_shared = torch.empty((x.shape[0], intermediate), **bf16)
+        y_shared = torch.empty_like(x)
+        x_q = torch.empty((macro_size, hidden), **u8)
+        x_sc = torch.empty((m_tiles, h_tiles, 32, 16), **u8)
+        gate_routed = torch.empty((macro_size, intermediate), **bf16)
+        up_routed = torch.empty_like(gate_routed)
+        hidden_q = torch.empty((macro_size, intermediate), **u8)
+        hidden_sc = torch.empty((m_tiles, i_tiles, 32, 16), **u8)
+        y_routed = torch.empty((macro_size, hidden), **bf16)
+        if context:
+            gate_shared = torch.empty((x.shape[0], intermediate), **bf16)
+            up_shared = torch.empty_like(gate_shared)
+            x_t = torch.empty((hidden, macro_size), **u8)
+            x_sc_t = torch.empty((h_tiles, m_tiles, 32, 16), **u8)
+            gate_q = torch.empty((macro_size, intermediate), **u8)
+            gate_sc = torch.empty((m_tiles, i_tiles, 32, 16), **u8)
+            up_q = torch.empty((macro_size, intermediate), **u8)
+            up_sc = torch.empty_like(gate_sc)
+            hidden_t = torch.empty((intermediate, macro_size), **u8)
+            hidden_sc_t = torch.empty((i_tiles, m_tiles, 32, 16), **u8)
+            ctx_args = (
+                gate_shared,
+                up_shared,
+                x_t,
+                x_sc_t,
+                gate_q,
+                gate_sc,
+                up_q,
+                up_sc,
+                hidden_t,
+                hidden_sc_t,
             )
-        # Native MXFP8 context: transposed x and activation for the weight
-        # gradients, E4M3 gate/up for SwiGLU backward, BF16 shared tensors.
+        else:
+            ctx_args = ()
+        plan.launch(
+            (
+                hidden_shared,
+                y_shared,
+                x_q,
+                x_sc,
+                gate_routed,
+                up_routed,
+                hidden_q,
+                hidden_sc,
+                y_routed,
+                *ctx_args,
+                shared_gate.unsqueeze(0),
+                shared_up.unsqueeze(0),
+                shared_down.unsqueeze(0),
+                wg,
+                wg_sc,
+                wu,
+                wu_sc,
+                wd,
+                wd_sc,
+                peer_rank,
+                peer_token,
+                num_tokens,
+                layout,
+            )
+        )
+        if not context:
+            return (None, None, None, None, None, None, None, y_shared, y_routed)
         return (
             (x_t, x_sc_t),
             gate_shared,
@@ -3450,6 +3757,224 @@ class MoKRecomputeMXFP8:
                 mini_tasks_div=g.mini_tasks_div,
                 gate_col_blocks_div=g.gate_col_blocks_div,
             )
+        return (
+            (x_t, x_sc_t),
+            gate_shared,
+            (gate_q, gate_sc),
+            up_shared,
+            (up_q, up_sc),
+            hidden_shared,
+            (h_tq, h_sc_t),
+        )
+
+    def plan(
+        self,
+        x,
+        x_ptrs,
+        intermediate,
+        experts,
+        capacity,
+        topk,
+        swiglu_limit,
+        comm_sms,
+        macro_size,
+        mini_size,
+        *,
+        weight_ptrs=None,
+    ):
+        """Validated launch plan for one MXFP8 recompute geometry."""
+        import torch
+
+        check_swiglu_limit(swiglu_limit, self.clamped)
+        _check_weight_ptrs(self.weight_before_down, weight_ptrs, x_ptrs)
+        local_tokens, hidden = x.shape
+        if (
+            x.dtype != torch.bfloat16
+            or local_tokens % 256
+            or hidden % 512
+            or intermediate % 256
+            or macro_size % mini_size
+            or mini_size % 256
+            or comm_sms <= 0
+            or comm_sms % 2
+        ):
+            raise ValueError("MoK MXFP8 tile and communication geometry is required")
+        if self.weight_before_down:
+            x_peers, weight_peers = _peer_table(
+                self._peer_tables, x.device, x_ptrs, weight_ptrs
+            )
+            wbd_kwargs = {"weight_peers": weight_peers}
+        else:
+            (x_peers,) = _peer_table(self._peer_tables, x.device, x_ptrs)
+            wbd_kwargs = {}
+        key = (
+            local_tokens,
+            hidden,
+            intermediate,
+            capacity,
+            macro_size,
+            mini_size,
+            experts,
+        )
+        g = _recall(self._geometry, key)
+        if g is None:
+            g = _remember(self._geometry, key, _recompute_mxfp8_geometry(*key[:6]))
+        rows = g.shared_rows + g.routed_rows
+        slab, (x_ready, gate_ready, hidden_ready) = _counter_slab(
+            x.device, g.minis, rows * (intermediate // 256), rows
+        )
+        return _Plan(
+            self.module,
+            (2 * (g.shared_tasks + g.minis * g.mini_tasks) + comm_sms, 1, 1),
+            dict(
+                x_shared=x,
+                x_peers=x_peers,
+                gate_ready=gate_ready,
+                hidden_ready=hidden_ready,
+                x_ready=x_ready,
+                **wbd_kwargs,
+                local_tokens=local_tokens,
+                hidden=hidden,
+                intermediate=intermediate,
+                experts=experts,
+                topk=topk,
+                comm_sms=comm_sms,
+                macro_size=macro_size,
+                mini_size=mini_size,
+                swiglu_limit=0.0 if swiglu_limit is None else float(swiglu_limit),
+                mini_tasks_div=g.mini_tasks_div,
+                gate_col_blocks_div=g.gate_col_blocks_div,
+            ),
+            (
+                ("gate_shared_out", "gate_shared_in"),
+                ("up_shared_out", "up_shared_in"),
+                "hidden_shared_out",
+                ("x_q_store", "x_q"),
+                ("x_sc_store", "x_sc"),
+                "x_t_store",
+                "x_sc_t_store",
+                ("gate_routed_out", "gate_routed_in"),
+                ("up_routed_out", "up_routed_in"),
+                "gate_q_store",
+                "gate_sc_store",
+                "up_q_store",
+                "up_sc_store",
+                "hidden_q_store",
+                "hidden_sc_store",
+                "hidden_t_store",
+                "hidden_sc_t_store",
+                "wg_shared",
+                "wu_shared",
+                "wg_q",
+                "wg_sc",
+                "wu_q",
+                "wu_sc",
+                "schedule_rank",
+                "schedule_token",
+                "num_tokens",
+                "counts",
+            ),
+            slab=slab,
+            extra=(
+                x,
+                experts,
+                hidden,
+                intermediate,
+                macro_size,
+                g.m_tiles,
+                g.h_tiles,
+                g.i_tiles,
+                3 * experts + capacity // 256,
+            ),
+        )
+
+    @staticmethod
+    def launch_planned(
+        plan,
+        shared_gate,
+        routed_gate,
+        shared_up,
+        routed_up,
+        peer_rank,
+        peer_token,
+        num_tokens,
+        layout,
+    ):
+        """Launch a planned MXFP8 context recompute."""
+        import torch
+
+        (
+            x,
+            experts,
+            hidden,
+            intermediate,
+            macro_size,
+            m_t,
+            h_t,
+            i_t,
+            layout_numel,
+        ) = plan.extra
+        if layout.numel() != layout_numel:
+            raise ValueError("layout does not match the schedule geometry")
+        dev = x.device
+        wg, wg_sc = _check_mxfp8_weight(
+            tuple(routed_gate[:2]), experts, intermediate, hidden, dev
+        )
+        wu, wu_sc = _check_mxfp8_weight(
+            tuple(routed_up[:2]), experts, intermediate, hidden, dev
+        )
+        bf16 = dict(device=dev, dtype=torch.bfloat16)
+        u8 = dict(device=dev, dtype=torch.uint8)
+        gate_shared = torch.empty((x.shape[0], intermediate), **bf16)
+        up_shared, hidden_shared = (
+            torch.empty_like(gate_shared),
+            torch.empty_like(gate_shared),
+        )
+        x_q = torch.empty((macro_size, hidden), **u8)
+        x_sc = torch.empty((m_t, h_t, 32, 16), **u8)
+        x_t = torch.empty((hidden, macro_size), **u8)
+        x_sc_t = torch.empty((h_t, m_t, 32, 16), **u8)
+        gate_routed = torch.empty((macro_size, intermediate), **bf16)
+        up_routed = torch.empty_like(gate_routed)
+        gate_q = torch.empty((macro_size, intermediate), **u8)
+        gate_sc = torch.empty((m_t, i_t, 32, 16), **u8)
+        up_q = torch.empty((macro_size, intermediate), **u8)
+        up_sc = torch.empty_like(gate_sc)
+        h_q = torch.empty((macro_size, intermediate), **u8)
+        h_sc = torch.empty((m_t, i_t, 32, 16), **u8)
+        h_tq = torch.empty((intermediate, macro_size), **u8)
+        h_sc_t = torch.empty((i_t, m_t, 32, 16), **u8)
+        plan.launch(
+            (
+                gate_shared,
+                up_shared,
+                hidden_shared,
+                x_q,
+                x_sc,
+                x_t,
+                x_sc_t,
+                gate_routed,
+                up_routed,
+                gate_q,
+                gate_sc,
+                up_q,
+                up_sc,
+                h_q,
+                h_sc,
+                h_tq,
+                h_sc_t,
+                shared_gate.unsqueeze(0),
+                shared_up.unsqueeze(0),
+                wg,
+                wg_sc,
+                wu,
+                wu_sc,
+                peer_rank,
+                peer_token,
+                num_tokens,
+                layout,
+            )
+        )
         return (
             (x_t, x_sc_t),
             gate_shared,
@@ -3876,6 +4401,445 @@ class MoKBackwardMXFP8:
                     counts=counts,
                     elements=hidden * intermediate,
                 )
+        return (
+            dx_shared,
+            dx_routed,
+            dg_shared,
+            dh_routed,
+            du_shared,
+            dh_routed,
+            dh_shared,
+            dh_routed,
+            dy_q,
+            dwg_shared,
+            dwg_routed,
+            dwu_shared,
+            dwu_routed,
+            dwd_shared,
+            dwd_routed,
+        )
+
+    def check_accumulators(self, weights, accumulators):
+        """Validate FP32 weight-gradient accumulators for MXFP8 backward."""
+        import torch
+
+        if (accumulators is not None) != self.fp32_wgrad:
+            raise ValueError(
+                "FP32 weight-gradient kernels require exactly six FP32 accumulators"
+            )
+        if not self.fp32_wgrad:
+            return
+        sg, su, sd, rg, ru, rd = weights
+        dev = sg.device
+        intermediate, hidden = sg.shape
+        experts = rg[0].shape[0]
+        shapes = (
+            (intermediate, hidden),
+            (intermediate, hidden),
+            (hidden, intermediate),
+            (experts, intermediate, hidden),
+            (experts, intermediate, hidden),
+            (experts, hidden, intermediate),
+        )
+        if len(accumulators) != 6 or any(
+            a.dtype != torch.float32
+            or tuple(a.shape) != shape
+            or a.device != dev
+            or not a.is_contiguous()
+            for a, shape in zip(accumulators, shapes, strict=True)
+        ):
+            raise ValueError(
+                "Accumulators must be contiguous FP32 tensors shaped like the weights"
+            )
+
+    def plan(
+        self,
+        dy_buffer,
+        dy_ptrs,
+        dx_ptrs,
+        weight_ptrs,
+        dweight_ptrs,
+        x_ptrs,
+        intermediate,
+        experts,
+        capacity,
+        topk,
+        swiglu_limit,
+        comm_sms,
+        macro_size,
+        mini_size,
+    ):
+        """Validated launch plan for one MXFP8 backward geometry."""
+        import torch
+
+        check_swiglu_limit(swiglu_limit, self.clamped)
+        local_tokens, hidden = dy_buffer.shape
+        dev = dy_buffer.device
+        if (
+            dy_buffer.dtype != torch.bfloat16
+            or local_tokens % 256
+            or hidden % 512
+            or intermediate % 256
+            or macro_size % mini_size
+            or mini_size % 256
+            or comm_sms <= 0
+            or comm_sms % 2
+        ):
+            raise ValueError("MoK MXFP8 tile and communication geometry is required")
+        x_peers, dy_peers, dx_peers, weight_peers, dweight_peers = _peer_table(
+            self._peer_tables, dev, x_ptrs, dy_ptrs, dx_ptrs, weight_ptrs, dweight_ptrs
+        )
+        key = (
+            local_tokens,
+            hidden,
+            intermediate,
+            capacity,
+            macro_size,
+            mini_size,
+            experts,
+            dev,
+        )
+        g = _recall(self._geometry, key)
+        if g is None:
+            g = _remember(
+                self._geometry,
+                key,
+                _backward_mxfp8_geometry(*key[:7], mxfp8_tile_cols(dev)),
+            )
+        rows = g.shared_rows + g.routed_rows
+        slab, (
+            dy_ready,
+            dx_ready,
+            replay_x,
+            dh_ready,
+            dg_ready,
+            replay_gu,
+            replay_h,
+            buffers_done,
+            weight_ready,
+        ) = _counter_slab(
+            dev,
+            g.minis,
+            g.minis,
+            g.minis,
+            rows * g.ib,
+            rows,
+            g.routed_rows * g.ib,
+            g.routed_rows,
+            g.macros * (experts + 1),
+            g.macros,
+        )
+        return _Plan(
+            self.module,
+            (comm_sms + 2 * g.clusters, 1, 1),
+            dict(
+                dy_s=dy_buffer,
+                dy_atb_s=dy_buffer,
+                x_peers=x_peers,
+                dy_peers=dy_peers,
+                dx_peers=dx_peers,
+                weight_peers=weight_peers,
+                dweight_peers=dweight_peers,
+                dh_ready=dh_ready,
+                dg_ready=dg_ready,
+                dy_ready=dy_ready,
+                dx_ready=dx_ready,
+                replay_x=replay_x,
+                replay_gu=replay_gu,
+                replay_h=replay_h,
+                buffers_done=buffers_done,
+                weight_ready=weight_ready,
+                local_tokens=local_tokens,
+                hidden=hidden,
+                intermediate=intermediate,
+                experts=experts,
+                topk=topk,
+                comm_sms=comm_sms,
+                macro_size=macro_size,
+                mini_size=mini_size,
+                swiglu_limit=0.0 if swiglu_limit is None else float(swiglu_limit),
+                mini_size_div=g.mini_size_div,
+                mini_bwd_div=g.mini_bwd_div,
+                mini_replay_div=g.mini_replay_div,
+                replay_macro_tasks_div=g.replay_macro_tasks_div,
+                weight_tasks_div=g.weight_tasks_div,
+                shared_wgrad_div=g.shared_wgrad_div,
+                routed_wgrad_div=g.routed_wgrad_div,
+                dh_col_blocks_div=g.dh_col_blocks_div,
+                dx_col_blocks_div=g.dx_col_blocks_div,
+                replay_col_blocks_div=g.replay_col_blocks_div,
+            ),
+            (
+                ("dg_s", "dg_atb_s", "dg_sw_s"),
+                ("du_s", "du_atb_s", "du_sw_s"),
+                "x_atb_s",
+                "h_atb_s",
+                "wg_s",
+                "wu_s",
+                "wd_s",
+                ("dh_s", "dh_sw_s"),
+                ("dh_r", "dh_tile"),
+                "dx_s",
+                ("dx_r", "dx_routed_ptr"),
+                ("gate_out_r", "gate_sw_r"),
+                ("up_out_r", "up_sw_r"),
+                "dwg_s",
+                "dwu_s",
+                "dwd_s",
+                "dwg_r",
+                "dwu_r",
+                "dwd_r",
+                "gate_sw_s",
+                "up_sw_s",
+                ("dy_q_store", "dy_q"),
+                ("dy_sc_store", "dy_sc"),
+                ("dy_t_store", "dy_t"),
+                ("dy_sc_t_store", "dy_sc_t"),
+                ("x_q_store", "x_q"),
+                ("x_sc_store", "x_sc"),
+                ("x_t_store", "x_t"),
+                ("x_sc_t_store", "x_sc_t"),
+                "wg_q",
+                "wg_sc",
+                "wu_q",
+                "wu_sc",
+                "wd_t_q",
+                "wd_t_sc",
+                "wg_t_q",
+                "wg_t_sc",
+                "wu_t_q",
+                "wu_t_sc",
+                ("gate_q_store", "gate_tile"),
+                ("gate_sc_store", "gate_sc"),
+                ("up_q_store", "up_tile"),
+                ("up_sc_store", "up_sc"),
+                "h_q_store",
+                "h_sc_store",
+                ("h_t_store", "h_t"),
+                ("h_sc_t_store", "h_sc_t"),
+                ("dg_store", "dg_q"),
+                ("dg_sc_store", "dg_sc"),
+                ("du_store", "du_q"),
+                ("du_sc_store", "du_sc"),
+                ("dg_t_store", "dg_t"),
+                ("dg_sc_t_store", "dg_sc_t"),
+                ("du_t_store", "du_t"),
+                ("du_sc_t_store", "du_sc_t"),
+                "weights",
+                "partials",
+                "schedule_rank",
+                "schedule_token",
+                "num_tokens",
+                "counts",
+            ),
+            slab=slab,
+            extra=(
+                dy_buffer,
+                experts,
+                hidden,
+                intermediate,
+                macro_size,
+                g.m_tiles,
+                g.h_tiles,
+                g.i_tiles,
+                3 * experts + capacity // 256,
+                self.fp32_wgrad,
+                self.zero_module,
+            ),
+        )
+
+    @staticmethod
+    def launch_planned(
+        plan,
+        shared_gate,
+        routed_gate,
+        shared_up,
+        routed_up,
+        shared_down,
+        routed_down,
+        x_routed,
+        gate_shared,
+        gate_routed,
+        up_shared,
+        up_routed,
+        hidden_shared,
+        hidden_routed,
+        x,
+        peer_rank,
+        peer_token,
+        num_tokens,
+        counts,
+        layout,
+        weight_grad_accumulators=None,
+    ):
+        """Launch a planned MXFP8 backward."""
+        import torch
+
+        (
+            dy_buffer,
+            experts,
+            hidden,
+            intermediate,
+            macro_size,
+            m_t,
+            h_tiles,
+            i_tiles,
+            layout_numel,
+            fp32_wgrad,
+            zero_module,
+        ) = plan.extra
+        if layout.numel() != layout_numel:
+            raise ValueError("layout does not match the schedule geometry")
+        if (
+            not isinstance(routed_gate, tuple)
+            or not isinstance(routed_up, tuple)
+            or not isinstance(routed_down, tuple)
+            or len(routed_gate) != 4
+            or len(routed_up) != 4
+            or len(routed_down) != 2
+        ):
+            raise ValueError(
+                "Backward needs gate/up (fp8, sc, fp8_t, sc_t) and down (fp8_t, sc_t)"
+            )
+        dev = dy_buffer.device
+        wg, wg_sc = _check_mxfp8_weight(
+            routed_gate[:2], experts, intermediate, hidden, dev
+        )
+        wg_t, wg_t_sc = _check_mxfp8_weight(
+            routed_gate[2:], experts, hidden, intermediate, dev
+        )
+        wu, wu_sc = _check_mxfp8_weight(
+            routed_up[:2], experts, intermediate, hidden, dev
+        )
+        wu_t, wu_t_sc = _check_mxfp8_weight(
+            routed_up[2:], experts, hidden, intermediate, dev
+        )
+        wd_t, wd_t_sc = _check_mxfp8_weight(
+            routed_down, experts, intermediate, hidden, dev
+        )
+        (x_t, x_sc_t), (gate_q, gate_sc), (up_q, up_sc), (h_t, h_sc_t) = (
+            x_routed,
+            gate_routed,
+            up_routed,
+            hidden_routed,
+        )
+        bf16 = dict(device=dev, dtype=torch.bfloat16)
+        u8 = dict(device=dev, dtype=torch.uint8)
+        local_tokens = dy_buffer.shape[0]
+        router_weights = torch.empty(macro_size, dtype=torch.float32, device=dev)
+        partials = torch.empty(
+            macro_size, intermediate // 128, dtype=torch.float32, device=dev
+        )
+        dy_q = torch.empty((macro_size, hidden), **u8)
+        dy_sc = torch.empty((m_t, h_tiles, 32, 16), **u8)
+        dy_t = torch.empty((hidden, macro_size), **u8)
+        dy_sc_t = torch.empty((h_tiles, m_t, 32, 16), **u8)
+        x_q = torch.empty((macro_size, hidden), **u8)
+        x_sc = torch.empty((m_t, h_tiles, 32, 16), **u8)
+        gate_bf16 = torch.empty((macro_size, intermediate), **bf16)
+        up_bf16 = torch.empty_like(gate_bf16)
+        h_q = torch.empty((macro_size, intermediate), **u8)
+        h_sc = torch.empty((m_t, i_tiles, 32, 16), **u8)
+        dh_routed = torch.empty((macro_size, intermediate), **bf16)
+        dg_q = torch.empty((macro_size, intermediate), **u8)
+        du_q = torch.empty_like(dg_q)
+        dg_sc = torch.empty((m_t, i_tiles, 32, 16), **u8)
+        du_sc = torch.empty_like(dg_sc)
+        dg_t = torch.empty((intermediate, macro_size), **u8)
+        du_t = torch.empty_like(dg_t)
+        dg_sc_t = torch.empty((i_tiles, m_t, 32, 16), **u8)
+        du_sc_t = torch.empty_like(dg_sc_t)
+        dx_routed = torch.empty((macro_size, hidden), **bf16)
+        dh_shared = torch.empty((local_tokens, intermediate), **bf16)
+        dg_shared, du_shared = torch.empty_like(dh_shared), torch.empty_like(dh_shared)
+        dx_shared = torch.empty_like(x)
+        if fp32_wgrad:
+            dwg_shared, dwu_shared, dwd_shared, dwg_routed, dwu_routed, dwd_routed = (
+                weight_grad_accumulators
+            )
+        else:
+            dwg_shared, dwu_shared, dwd_shared = (
+                torch.empty_like(shared_gate),
+                torch.empty_like(shared_up),
+                torch.empty_like(shared_down),
+            )
+            dwg_routed = torch.empty((experts, intermediate, hidden), **bf16)
+            dwu_routed = torch.empty_like(dwg_routed)
+            dwd_routed = torch.empty((experts, hidden, intermediate), **bf16)
+        plan.launch(
+            (
+                dg_shared,
+                du_shared,
+                x,
+                hidden_shared,
+                shared_gate.unsqueeze(0),
+                shared_up.unsqueeze(0),
+                shared_down.unsqueeze(0),
+                dh_shared,
+                dh_routed,
+                dx_shared,
+                dx_routed,
+                gate_bf16,
+                up_bf16,
+                dwg_shared.unsqueeze(0),
+                dwu_shared.unsqueeze(0),
+                dwd_shared.unsqueeze(0),
+                dwg_routed,
+                dwu_routed,
+                dwd_routed,
+                gate_shared,
+                up_shared,
+                dy_q,
+                dy_sc,
+                dy_t,
+                dy_sc_t,
+                x_q,
+                x_sc,
+                x_t,
+                x_sc_t,
+                wg,
+                wg_sc,
+                wu,
+                wu_sc,
+                wd_t,
+                wd_t_sc,
+                wg_t,
+                wg_t_sc,
+                wu_t,
+                wu_t_sc,
+                gate_q,
+                gate_sc,
+                up_q,
+                up_sc,
+                h_q,
+                h_sc,
+                h_t,
+                h_sc_t,
+                dg_q,
+                dg_sc,
+                du_q,
+                du_sc,
+                dg_t,
+                dg_sc_t,
+                du_t,
+                du_sc_t,
+                router_weights,
+                partials,
+                peer_rank,
+                peer_token,
+                num_tokens,
+                layout,
+            )
+        )
+        if not fp32_wgrad:
+            zero_module.launch(
+                grid=(128, experts, 1),
+                gate=dwg_routed.view(torch.uint16),
+                up=dwu_routed.view(torch.uint16),
+                down=dwd_routed.view(torch.uint16),
+                counts=counts,
+                elements=hidden * intermediate,
+            )
         return (
             dx_shared,
             dx_routed,
