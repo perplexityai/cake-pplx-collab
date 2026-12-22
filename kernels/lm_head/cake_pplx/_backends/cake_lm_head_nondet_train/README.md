@@ -72,7 +72,10 @@ module).  The module imports this package lazily, at its first call, and
 imports no deterministic module.  The deterministic entries are
 `cake_pplx.cake_lm_head_det_train.cake_lm_head_det_train_*`.
 
-The arguments, outputs, memory rule, switches, ignored-row semantics,
+This module keeps BF16 policy logits and a fixed cap of 2. Only the
+deterministic loss supports score centering, `ratio_cap` and `fp32_logits`.
+
+For the shared options, the arguments, outputs, memory rule, switches, ignored-row semantics,
 compaction, the policy objective and its clip, the opt-in forms
 (`memory_mode`, `num_valid_rows`, `check_num_valid_rows`), the log-probability
 entry's `temperature` / `check_temperature` and the returned dtypes are those

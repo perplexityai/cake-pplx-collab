@@ -16,8 +16,9 @@ limitations under the License.
 Cake non-deterministic LM-head + loss training entries (SM100 / SM103 /
 SM107): the chunked LM-head projection with a cross-entropy or policy
 objective, its per-row log-probabilities, and the log-probabilities / KL over
-a ragged candidate support.  The same computation, arguments and precision
-boundaries as the deterministic module ``cake_pplx.cake_lm_head_det_train``.
+a ragged candidate support. This module uses the original BF16 policy with
+cap 2. Score centering, a configurable cap and FP32 logits are available
+only in ``cake_pplx.cake_lm_head_det_train``.
 A sliced dX GEMM stores each K slice into an FP32 slab, and a slab sum adds the
 slices in slice order and stores the sum into the FP32 ``dX`` accumulator: one
 fixed summation order (a design note, not a run-to-run promise), and its bits

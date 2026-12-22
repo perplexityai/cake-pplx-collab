@@ -15,8 +15,8 @@ limitations under the License.
 
 Public-API tests of the non-deterministic LM-head module ``cake_pplx.cake_lm_head_nondet_train``: the entries
 ``cake_lm_head_nondet_train_{loss,logprob,preload,support_logprob,support_kl}`` are stable thin wrappers of the
-backend ``cake_pplx._backends.cake_lm_head_nondet_train`` with the deterministic entries' signatures
-(``cake_pplx.cake_lm_head_det_train``) and no ``deterministic`` keyword.  They run the backend with the same
+backend ``cake_pplx._backends.cake_lm_head_nondet_train``. The signatures match the deterministic entries
+except for their additional policy options. Neither takes a ``deterministic`` keyword. They run the backend with the same
 argument checks and environment fallbacks, also while torch's deterministic algorithms are on (the backend's own
 alert decides; no fallback, no warning from the facade, no deterministic module imported).  The names of the module
 are checked by ``test_cake_lm_head_nondet_train_names.py``.  The host-layer tests replace the backend by recorders;
@@ -31,6 +31,7 @@ import subprocess
 import sys
 import warnings
 from pathlib import Path
+from typing import Optional
 
 import pytest
 import torch
@@ -242,15 +243,31 @@ def test_entries_are_stable_apis():
 
 
 def test_signatures_equal_the_deterministic_entries():
-    """Each entry's signature is its deterministic entry's (names, kinds, defaults and annotations); neither has a
-    ``deterministic`` parameter."""
+    """Check every shared parameter and the exact deterministic-only policy extension."""
     for entry, det in ENTRIES.items():
         params = list(inspect.signature(getattr(public, entry)).parameters.items())
         det_params = list(
             inspect.signature(getattr(det_public, det)).parameters.items()
         )
-        assert params == det_params, entry
         assert "deterministic" not in dict(params), entry
+        if entry == "cake_lm_head_nondet_train_loss":
+            # Only the deterministic loss supports the new policy variants.
+            # Pin their order, kinds, defaults and annotations as well.
+            extension = [
+                ("ratio_cap", float, 2.0),
+                ("ratio_weight", str, "masked"),
+                ("topk_ids", Optional[torch.Tensor], None),
+                ("topk_infer_logp", Optional[torch.Tensor], None),
+                ("tail_infer_prob", Optional[torch.Tensor], None),
+                ("fp32_logits", bool, False),
+            ]
+            pos = list(dict(params)).index("loss_weights") + 1
+            params[pos:pos] = [
+                (name, inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY,
+                                         default=default, annotation=annotation))
+                for name, annotation, default in extension
+            ]
+        assert params == det_params, entry
 
 
 @pytest.mark.parametrize("entry", list(ENTRIES))
