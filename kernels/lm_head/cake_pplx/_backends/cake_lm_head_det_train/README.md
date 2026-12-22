@@ -53,17 +53,17 @@ keyword.
   (`cake_lm_head_det_loss_<arch>`, `cake_jit.select_module`) serves every `(H, V)`
   its record's geometry admits: `H` a multiple of the dX / weight-gradient work
   items' 512 columns, `V` a multiple of the logits work item's 256 columns.
-* Per row `logp_t = z[t, y_t] - logsumexp_v z[t, v]` with `z = X @ W^T`
+* By default, `logp_t = z[t, y_t] - logsumexp_v z[t, v]` with `z = X @ W^T`
   computed as a BF16 GEMM (BF16 output of an FP32 accumulation) and promoted
   to FP32 for the max / log-sum-exp / loss arithmetic.
 * `objective="ce"`: `loss = -sum(logp[valid]) / loss_div` with the
   caller-supplied positive divisor `loss_div` (never replaced by a local
   token mean).  `objective="policy"`:
-  `loss = -sum(loss_weights * min(exp(logp - infer_logp), 2))` over valid rows
+  `loss = -sum(loss_weights * min(exp(logp - infer_logp), ratio_cap))` over valid rows
   with FP32 `infer_logp [T]` and signed FP32 `loss_weights [T]` (already
   masked and normalized; 0 on ignored rows); the logit-gradient scale is
-  `-loss_weights_t * ratio_t` when `ratio_t <= 2` and `0` above the clipping
-  boundary.
+  `-loss_weights_t * ratio_t` when `ratio_t <= ratio_cap` and `0` above the clipping
+  boundary. The cap defaults to 2. See [Policy variants](#policy-variants).
 * Backward: `dz = d_t * (1[v = y_t] - softmax(z_t))` in BF16 (the `dlogits`
   boundary), `dX = dz @ W` and `dW = dz^T @ X` accumulated in FP32 across the
   chunks in a fixed order (no atomics) and cast once at the output: `dX` BF16,
@@ -940,6 +940,96 @@ entry points runs the same chunk loop with PyTorch operators at the same
 rounding boundaries on any device (the host-layer tests use it); the public API
 accepts `backend="cake"` only.
 
+## Policy variants
+
+```python
+import torch
+from cake_pplx.cake_lm_head_det_train import cake_lm_head_det_train_loss
+from cake_pplx._backends.cake_lm_head_det_train import cake_backend_opt_in
+
+common = dict(infer_logp=infer_logp, loss_weights=loss_weights,
+              ratio_cap=2.0, return_logp=True, memory_mode="fast")
+loss, logp = cake_lm_head_det_train_loss(
+    X, W, labels, objective="policy", fp32_logits=True, chunk_size=2048, **common
+)
+
+state = cake_backend_opt_in.forward_loss(
+    X, W, labels, objective="policy_centered", ratio_weight="masked",
+    topk_ids=topk_ids, topk_infer_logp=topk_infer_logp, tail_infer_prob=tail_infer_prob,
+    chunk_size=4096, num_valid_rows=num_valid_rows, grad_weight_dtype=torch.float32,
+    need_dx=True, need_dw=True, fuse_dw_cast=True, **common
+)
+dx, dw = state.backward(grad_weight_dtype=torch.float32)
+```
+
+| Option | Contract |
+| --- | --- |
+| `ratio_cap` | Finite scalar `c >= 1` for both policies. |
+| `fp32_logits=True` | Ordinary policy only. BF16 inputs, `torch.mm(..., out_dtype=torch.float32)`, FP32 statistics, selected logit, ratio, loss and gradient calculation. |
+| `objective="policy_centered"` | BF16 logits. The sampled `infer_logp` is independent of the capture. |
+| `topk_ids` | int32 `[T, K]`, unique IDs in `[0, V)` per valid row, any order, `1 <= K <= min(1024, V)`. |
+| `topk_infer_logp` | FP32 `[T, K]`, finite and nonpositive, aligned with the IDs. |
+| `tail_infer_prob` | FP32 `[T]` sampler mass outside the IDs, in `[0, 1]`. |
+| `ratio_weight` | Centered policy accepts `"masked"` (default) and `"truncated"`. |
+
+For a valid row with label `y` and signed weight `w`, the logged loss and custom gradient are
+
+```text
+p = softmax(z)                   ℓ = log_softmax(z)
+r = exp(ℓ[y] - infer_logp)       f = min(r, c)
+d = -w f                         except d = 0 if masked and r > c
+
+For each captured ID i with sampler log-probability logq[i]
+  a[i] = 0                       if ℓ[i] - logq[i] <= ln(c)
+       = p[i]                    otherwise, masked
+       = p[i] - c exp(logq[i])   otherwise, truncated
+P = sum(p outside capture)       Q = tail_infer_prob
+φ = 0 if P <= c Q, else 1 (masked) or 1 - c Q / P (truncated)
+M = sum(a over captured IDs) + φ P
+loss_row = -w f + w sum((φ p[i] - a[i]) ℓ[i] over captured IDs)
+dZ[v] = d (1[v = y] - p[v]) + w (p[v] M - a[v])
+where a[v] = φ p[v] outside the capture
+```
+
+* Backward holds the coefficients fixed. It adds both terms in FP32 before one BF16 cast and folds the full label residual into both gradients.
+* The capture receives no gradient. Device assertions check valid rows asynchronously. Ignored rows return zero. Zero-weight rows still return `logp`.
+* These options use fast mode. A nondefault cap, centering or FP32 logits excludes explicit budget mode. FP32 logits project all valid rows, including zero-weight rows.
+
+### Policy measurements on B200
+
+```bash
+python benchmarks/bench_policy_variants.py --json policy.json --warmup 3 --steps 10
+```
+
+| Setting | Value |
+| --- | --- |
+| Environment | One NVIDIA B200, CUDA 13.0, PyTorch `2.9.0a0+145a3a7bda.nv25.10`, TVM FFI 0.1.16, package 0.5.0 |
+| Inputs | H = 5120, V = 129280, all rows valid, signed nonzero weights, cap 2, synthetic BF16 X and W |
+| Timed operation | Eager `forward_loss` and `state.backward`, fast mode, caller-supplied valid count, `return_logp=True`, BF16 dX, FP32 dW, fused final dW cast |
+| Timing | CUDA events, warm cache, 3 warmups then 10 samples. Brackets show the first and third quartiles. Ratios and deltas use the default policy at the same row count. |
+| Peak | PyTorch peak allocated memory including inputs, capture, saved state and outputs. “Above inputs” subtracts the resident allocation after warmup. Saved sizes count retained storage. |
+| Workspace | The default reuses its BF16 projection for dZ. Centering adds a one-bit mask per vocabulary entry and tile statistics. FP32 logits and BF16 dZ coexist within a chunk. |
+| Equal buffer sizes | 4,096 BF16 rows and 2,048 FP32 rows each take 1,010 MiB. At 1,365 rows FP32 logits plus BF16 dZ take 1,009.75 MiB. Multiple chunks also retain a 2,525 MiB FP32 dW accumulator. |
+
+| Valid rows | Policy | K | Chunk | Median ms [Q1, Q3] | Δ ms | Time / default | Peak MiB | Δ peak MiB | Above inputs MiB | Saved dZ MiB | FP32 dW accumulator MiB |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,096 | Default | — | 4,096 | 10.882 [10.390, 12.041] | +0.000 | 1.000× | 4,991.2 | +0.0 | 3,656.6 | 1,010.0 | 0.0 |
+| 4,096 | masked | 32 | 4,096 | 13.009 [12.848, 13.105] | +2.127 | 1.195× | 4,992.2 | +1.0 | 3,656.6 | 1,010.0 | 0.0 |
+| 4,096 | truncated | 32 | 4,096 | 13.042 [12.854, 13.229] | +2.160 | 1.198× | 4,992.2 | +1.0 | 3,656.6 | 1,010.0 | 0.0 |
+| 4,096 | masked | 1024 | 4,096 | 13.304 [12.945, 13.371] | +2.422 | 1.223× | 5,023.4 | +32.2 | 3,656.8 | 1,010.0 | 0.0 |
+| 4,096 | truncated | 1024 | 4,096 | 13.299 [13.237, 13.335] | +2.417 | 1.222× | 5,023.4 | +32.2 | 3,656.8 | 1,010.0 | 0.0 |
+| 4,096 | FP32 logits | — | 4,096 | 12.186 [11.894, 12.311] | +1.304 | 1.120× | 4,991.2 | +0.0 | 3,656.6 | 1,010.0 | 0.0 |
+| 4,096 | FP32 logits | — | 2,048 | 13.529 [13.479, 13.577] | +2.647 | 1.243× | 7,012.2 | +2,021.0 | 5,677.6 | 505.0 | 2,525.0 |
+| 4,096 | FP32 logits | — | 1,365 | 16.630 [16.562, 17.001] | +5.748 | 1.528× | 6,843.8 | +1,852.6 | 5,509.2 | 336.6 | 2,525.0 |
+| 16,384 | Default | — | 4,096 | 47.385 [46.585, 48.566] | +0.000 | 1.000× | 7,997.7 | +0.0 | 6,542.9 | 1,010.0 | 2,525.0 |
+| 16,384 | masked | 32 | 4,096 | 54.473 [53.689, 55.722] | +7.088 | 1.150× | 8,001.7 | +4.1 | 6,542.9 | 1,010.0 | 2,525.0 |
+| 16,384 | truncated | 32 | 4,096 | 55.078 [54.449, 56.052] | +7.693 | 1.162× | 8,001.7 | +4.1 | 6,542.9 | 1,010.0 | 2,525.0 |
+| 16,384 | masked | 1024 | 4,096 | 55.479 [54.941, 56.548] | +8.094 | 1.171× | 8,125.7 | +128.1 | 6,542.9 | 1,010.0 | 2,525.0 |
+| 16,384 | truncated | 1024 | 4,096 | 56.081 [55.105, 56.896] | +8.697 | 1.184× | 8,125.7 | +128.1 | 6,542.9 | 1,010.0 | 2,525.0 |
+| 16,384 | FP32 logits | — | 4,096 | 52.370 [51.618, 53.486] | +4.986 | 1.105× | 7,997.7 | +0.0 | 6,542.9 | 1,010.0 | 2,525.0 |
+| 16,384 | FP32 logits | — | 2,048 | 54.997 [54.505, 55.481] | +7.612 | 1.161× | 7,492.7 | -505.0 | 6,037.9 | 505.0 | 2,525.0 |
+| 16,384 | FP32 logits | — | 1,365 | 63.192 [62.760, 63.904] | +15.808 | 1.334× | 7,324.3 | -673.4 | 5,869.5 | 336.6 | 2,525.0 |
+
 ## Candidate-support entry points (`cake_support.py`)
 
 ```python
@@ -1702,6 +1792,8 @@ us, GB300 at 11 to 13 valid rows 317.5 to 319.4 us), so the window stops at
   through the package's JIT shim `_cake_pplx_jit.py` (`gen_jit_spec`, sources
   digest-verified first); `cake_jit.specs_for_arch(arch)` lists the JIT specs
   of an architecture for an ahead-of-time warm-up.
+* `cake_policy.py` and `csrc/policy.cu` implement the optional policy row stages.
+  The package loads `cake_lm_head_det_loss_policy_<arch>` on first use.
 * `cake_support.py` -- the candidate-support entry points: their host checks,
   the shared temperature resolver's use, the plan of the pass forms, the
   launches of the support kernels and of the shipped GEMMs (dense form), the

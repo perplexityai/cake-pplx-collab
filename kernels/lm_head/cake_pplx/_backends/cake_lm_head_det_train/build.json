@@ -4532,6 +4532,65 @@
         "csrc/cake_lm_head_det_loss/cake_lm_head_det_loss_fa8d86aa4e45b824e543_kernel.cu",
         "csrc/cake_lm_head_det_loss/cake_lm_head_det_loss_fa8d86aa4e45b824e543_binding.cu"
       ]
+    },
+    {
+      "arch": "sm_100a",
+      "closure_sha256": "0f82cdb92f33ad4325d9c1a11d9336bd72eaa25b78c20ec785b5a8b9ca06853d",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_100a,code=sm_100a",
+      "min_cuda": "12.9",
+      "name": "cake_lm_head_det_loss_policy_sm_100a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_lm_head_det_loss_policy_sm_100a.so",
+      "sha256": {
+        "csrc/policy.cu": "a7cbe6abbf024a8720e95ff7dd2afcca36e4c777f4b498a213a16bac061f8df9"
+      },
+      "sources": [
+        "csrc/policy.cu"
+      ]
+    },
+    {
+      "arch": "sm_103a",
+      "closure_sha256": "75553ae4c2ff1e99a86a9f4ef82c9109d663caf074fbcf21d646626293574e6e",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_103a,code=sm_103a",
+      "min_cuda": "12.9",
+      "name": "cake_lm_head_det_loss_policy_sm_103a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [
+        {
+          "cuda": "==13.0",
+          "flags": [
+            "-Xptxas",
+            "-O0"
+          ]
+        }
+      ],
+      "path": "aot/cake_lm_head_det_loss_policy_sm_103a.so",
+      "sha256": {
+        "csrc/policy.cu": "a7cbe6abbf024a8720e95ff7dd2afcca36e4c777f4b498a213a16bac061f8df9"
+      },
+      "sources": [
+        "csrc/policy.cu"
+      ]
+    },
+    {
+      "arch": "sm_107a",
+      "closure_sha256": "65bde46067a0edc94913c275d040fde210efbbcfda6cce2c246f85ae54af2da4",
+      "entry": "run",
+      "gencode": "-gencode=arch=compute_107a,code=sm_107a",
+      "min_cuda": "13.5",
+      "name": "cake_lm_head_det_loss_policy_sm_107a",
+      "nvcc_flags": [],
+      "nvcc_flags_if": [],
+      "path": "aot/cake_lm_head_det_loss_policy_sm_107a.so",
+      "sha256": {
+        "csrc/policy.cu": "a7cbe6abbf024a8720e95ff7dd2afcca36e4c777f4b498a213a16bac061f8df9"
+      },
+      "sources": [
+        "csrc/policy.cu"
+      ]
     }
   ],
   "package": "cake_pplx._backends.cake_lm_head_det_train",
