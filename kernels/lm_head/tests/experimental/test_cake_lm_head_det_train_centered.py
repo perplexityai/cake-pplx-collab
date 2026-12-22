@@ -23,20 +23,20 @@ from pathlib import Path
 
 import pytest
 import torch
+
 from cake_pplx.cake_lm_head_det_train import cake_lm_head_det_train_loss
 from tests.cake.test_helpers.cake_package import cake_package
 from tests.cake_naive import judge_case
+from tests.experimental.test_helpers.cake_lm_head_centered_reference import (
+    make_centered,
+    reference,
+)
 from tests.experimental.test_helpers.cake_lm_head_judge import (
     JUDGE_H,
     JUDGE_V,
     contract_lm_head,
 )
 from tests.experimental.test_helpers.cake_lm_head_loss_reference import rel_l2
-
-from tests.experimental.test_helpers.cake_lm_head_centered_reference import (
-    make_centered,
-    reference,
-)
 
 backend = cake_package("cake.cake_lm_head_det_train", "cake_backend")
 opt_in = cake_package("cake.cake_lm_head_det_train", "cake_backend_opt_in")

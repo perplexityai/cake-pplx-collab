@@ -20,17 +20,17 @@ import math
 
 import pytest
 import torch
-from cake_pplx.cake_lm_head_det_train import cake_lm_head_det_train_loss
-from tests.experimental.test_helpers.cake_lm_head_loss_reference import (
-    make_inputs,
-    reference_fp64,
-    rel_l2,
-)
 
 from cake_pplx._backends.cake_lm_head_det_train import (
     cake_backend,
     cake_backend_opt_in,
     cake_policy,
+)
+from cake_pplx.cake_lm_head_det_train import cake_lm_head_det_train_loss
+from tests.experimental.test_helpers.cake_lm_head_loss_reference import (
+    make_inputs,
+    reference_fp64,
+    rel_l2,
 )
 
 
