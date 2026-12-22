@@ -995,6 +995,23 @@ where a[v] = φ p[v] outside the capture
 * The capture receives no gradient. Device assertions check valid rows asynchronously. Ignored rows return zero. Zero-weight rows still return `logp`.
 * These options use fast mode. A nondefault cap, centering or FP32 logits excludes explicit budget mode. FP32 logits project all valid rows, including zero-weight rows.
 
+### Policy accuracy on B200
+
+```bash
+python -m pytest -q tests/experimental/test_cake_lm_head_det_train_centered.py \
+    tests/experimental/test_cake_lm_head_det_train_fp32_logits.py
+```
+
+* Both centered weighting rules passed the BF16 naive tier for loss, logp, dX and dW at caps 1.25, 2 and 5 (32 draws per case).
+* With leading logits 16.03125 and 16, 129278 remaining logits at zero, unit weight, label 0 and sampler logp −1.385, BF16 gives a ratio of 1.982988. FP32 gives 2.014197, loss −2 and zero gradients. The derivative stays live at exactly 2.
+
+The table gives relative L2 error against FP64 for `test_fp32_logits_vs_fp64` with H = 5120, V = 129280, 257 valid rows, chunk 256, signed weights, upstream gradient −0.625 and FP32 dW.
+
+| Ordinary policy | Loss | logp | dX | dW |
+| --- | ---: | ---: | ---: | ---: |
+| BF16 logits | 5.9844e-4 | 6.7336e-5 | 1.9328e-3 | 9.9964e-4 |
+| FP32 logits | 2.3495e-6 | 2.5502e-7 | 1.6559e-3 | 5.9887e-6 |
+
 ### Policy measurements on B200
 
 ```bash
