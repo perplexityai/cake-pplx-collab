@@ -942,6 +942,11 @@ accepts `backend="cake"` only.
 
 ## Policy variants
 
+For all policy options, use the public loss or the explicit
+`cake_backend_opt_in.forward_loss` / `cake_backend_opt_in.backward_loss`
+pair. The returned state's `backward` method supplies all saved operands.
+The original `cake_backend` entry points keep their 0.4.0 signatures.
+
 ```python
 import torch
 from cake_pplx.cake_lm_head_det_train import cake_lm_head_det_train_loss

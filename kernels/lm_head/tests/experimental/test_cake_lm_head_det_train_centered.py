@@ -193,6 +193,32 @@ def test_public_custom_gradient_and_capture_detach(form):
     assert (actual["dW"] - wrong_dw).abs().max() > 0.04
 
 
+@pytest.mark.parametrize("mode", ["policy_centered", "fp32", "custom_cap"])
+def test_public_loss_with_frozen_head(mode):
+    """A frozen W and no explicit memory mode normally select the original backend."""
+    inp, kw = _four_tokens()
+    if mode != "policy_centered":
+        kw = {
+            "objective": "policy",
+            "infer_logp": kw["infer_logp"],
+            "loss_weights": kw["loss_weights"],
+            "fp32_logits": mode == "fp32",
+            "ratio_cap": 1.25 if mode == "custom_cap" else 2.0,
+        }
+    expected = _outputs(_forward(inp, kw, chunk_size=3, need_dw=False))
+    x = inp.X.detach().requires_grad_()
+    for train in (False, True):
+        with torch.set_grad_enabled(train):
+            loss, logp = cake_lm_head_det_train_loss(
+                x, inp.W, inp.labels, **kw, chunk_size=3, return_logp=True
+            )
+        assert torch.equal(loss, expected["loss"])
+        assert torch.equal(logp, expected["logp"])
+        if train:
+            (dx,) = torch.autograd.grad(loss, (x,))
+            assert torch.equal(dx, expected["dX"])
+
+
 @pytest.mark.parametrize("form", FORMS)
 @pytest.mark.parametrize("label_in_capture", [True, False])
 def test_label_residual_of_both_terms(form, label_in_capture):
@@ -380,7 +406,7 @@ def test_ignored_and_zero_weight_split():
     expected_rows = (inp.valid & (kw["loss_weights"] != 0)).nonzero().flatten()
     old = backend.set_zero_weight_min_rows(0)
     try:
-        split = backend.forward_loss(
+        split = opt_in.forward_loss(
             inp.X, inp.W, inp.labels, **kw, grad_weight_dtype=torch.float32
         )
         assert torch.equal(split.row_index, expected_rows)

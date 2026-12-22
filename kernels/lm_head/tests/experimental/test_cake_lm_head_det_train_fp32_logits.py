@@ -59,9 +59,8 @@ def _run(api, X, W, labels, infer_logp, weights, *, scale=1.0, **options):
         dx, dw = torch.autograd.grad(loss, (x, w), grad)
         assert dw.dtype == torch.bfloat16
     else:
-        module = cake_backend
+        module = cake_backend_opt_in
         if api == "fast":
-            module = cake_backend_opt_in
             kw.update(memory_mode="fast", num_valid_rows=int((labels >= 0).sum()))
         result = module.forward_loss(
             X, W, labels, grad_weight_dtype=torch.float32, **kw

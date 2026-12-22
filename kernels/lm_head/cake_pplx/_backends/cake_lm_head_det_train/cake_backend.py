@@ -236,7 +236,6 @@ import torch
 import torch.utils.checkpoint as _torch_checkpoint
 import torch.utils._python_dispatch as _torch_dispatch
 
-from . import cake_policy
 from .cake_jit import (
     BASE_STAGES,
     GEMM_STAGES,
@@ -11160,12 +11159,6 @@ def forward_loss(
     loss_div=None,
     infer_logp: Optional[torch.Tensor] = None,
     loss_weights: Optional[torch.Tensor] = None,
-    ratio_cap: float = 2.0,
-    ratio_weight: str = "masked",
-    topk_ids: Optional[torch.Tensor] = None,
-    topk_infer_logp: Optional[torch.Tensor] = None,
-    tail_infer_prob: Optional[torch.Tensor] = None,
-    fp32_logits: bool = False,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     need_dx: bool = True,
     need_dw: bool = True,
@@ -11224,27 +11217,6 @@ def forward_loss(
     A call whose valid rows all have zero weight launches no gradient GEMM and returns zero accumulators, as a call
     without valid rows.
     """
-    if cake_policy.requested(objective, ratio_cap, ratio_weight, topk_ids, topk_infer_logp, tail_infer_prob, fp32_logits):
-        from . import cake_backend_opt_in
-
-        return cake_backend_opt_in.forward_loss(
-            X, W, labels, objective=objective, loss_div=loss_div,
-            infer_logp=infer_logp, loss_weights=loss_weights,
-            ratio_cap=ratio_cap,
-            ratio_weight=ratio_weight,
-            topk_ids=topk_ids,
-            topk_infer_logp=topk_infer_logp,
-            tail_infer_prob=tail_infer_prob,
-            fp32_logits=fp32_logits,
-            need_dx=need_dx,
-            need_dw=need_dw,
-            _one_chunk_count=_one_chunk_count,
-            chunk_size=chunk_size, return_logp=return_logp,
-            grad_weight_dtype=grad_weight_dtype, backend=backend,
-            compact_rows=compact_rows, fuse_dw_cast=fuse_dw_cast,
-            dx_finalize=dx_finalize, dw_stream=dw_stream,
-            hidden_count=hidden_count, gemm_tuning=gemm_tuning,
-        )
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}")
     problem = validate_lm_head_det_inputs(
@@ -14886,12 +14858,6 @@ def cake_lm_head_det_train_loss(
     loss_div=None,
     infer_logp: Optional[torch.Tensor] = None,
     loss_weights: Optional[torch.Tensor] = None,
-    ratio_cap: float = 2.0,
-    ratio_weight: str = "masked",
-    topk_ids: Optional[torch.Tensor] = None,
-    topk_infer_logp: Optional[torch.Tensor] = None,
-    tail_infer_prob: Optional[torch.Tensor] = None,
-    fp32_logits: bool = False,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     return_logp: bool = False,
     grad_weight_dtype: torch.dtype = torch.bfloat16,
@@ -14961,24 +14927,6 @@ def cake_lm_head_det_train_loss(
     :func:`set_zero_weight_loss_mode` (default ``"exact"``: the bits of the
     call without the split).
     """
-    if cake_policy.requested(objective, ratio_cap, ratio_weight, topk_ids, topk_infer_logp, tail_infer_prob, fp32_logits):
-        from . import cake_backend_opt_in
-
-        return cake_backend_opt_in.cake_lm_head_det_train_loss(
-            X, W, labels, objective=objective, loss_div=loss_div,
-            infer_logp=infer_logp, loss_weights=loss_weights,
-            ratio_cap=ratio_cap,
-            ratio_weight=ratio_weight,
-            topk_ids=topk_ids,
-            topk_infer_logp=topk_infer_logp,
-            tail_infer_prob=tail_infer_prob,
-            fp32_logits=fp32_logits,
-            chunk_size=chunk_size, return_logp=return_logp,
-            grad_weight_dtype=grad_weight_dtype, backend=backend,
-            compact_rows=compact_rows, fuse_dw_cast=fuse_dw_cast,
-            dx_finalize=dx_finalize, dw_stream=dw_stream,
-            hidden_count=hidden_count, gemm_tuning=gemm_tuning,
-        )
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}")
     if grad_weight_dtype not in GRAD_WEIGHT_DTYPES:

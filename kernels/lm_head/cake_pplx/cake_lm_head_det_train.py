@@ -214,7 +214,7 @@ def cake_lm_head_det_train_loss(
         cast once at the output boundary.  Through this autograd entry the
         value must equal ``W.dtype`` (the autograd engine casts every gradient
         to its leaf's dtype); an FP32 ``dW`` for a BF16 ``W`` is available from
-        the explicit ``cake_backend.forward_loss`` / ``backward_loss`` pair.
+        the explicit ``cake_backend_opt_in.forward_loss`` / ``backward_loss`` pair.
     backend : str
         Only ``"cake"``.
     compact_rows : bool, optional
@@ -423,7 +423,12 @@ def cake_lm_head_det_train_loss(
         )
     if check_num_valid_rows and num_valid_rows is None:
         raise ValueError(_knobs.CHECK_WITHOUT_COUNT)
-    if _opt_in_call(W, memory_mode, num_valid_rows):
+    from ._backends.cake_lm_head_det_train import cake_policy
+
+    if _opt_in_call(W, memory_mode, num_valid_rows) or cake_policy.requested(
+        objective, ratio_cap, ratio_weight, topk_ids, topk_infer_logp,
+        tail_infer_prob, fp32_logits,
+    ):
         return _cake_backend_opt_in().cake_lm_head_det_train_loss(
             X,
             W,
@@ -462,12 +467,6 @@ def cake_lm_head_det_train_loss(
         loss_div=loss_div,
         infer_logp=infer_logp,
         loss_weights=loss_weights,
-        ratio_cap=ratio_cap,
-        ratio_weight=ratio_weight,
-        topk_ids=topk_ids,
-        topk_infer_logp=topk_infer_logp,
-        tail_infer_prob=tail_infer_prob,
-        fp32_logits=fp32_logits,
         chunk_size=chunk_size,
         return_logp=return_logp,
         grad_weight_dtype=grad_weight_dtype,
