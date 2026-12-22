@@ -20,17 +20,17 @@ import math
 
 import pytest
 import torch
-
-from cake_pplx._backends.cake_lm_head_det_train import (
-    cake_backend,
-    cake_backend_opt_in,
-    cake_policy,
-)
 from cake_pplx.cake_lm_head_det_train import cake_lm_head_det_train_loss
 from tests.experimental.test_helpers.cake_lm_head_loss_reference import (
     make_inputs,
     reference_fp64,
     rel_l2,
+)
+
+from cake_pplx._backends.cake_lm_head_det_train import (
+    cake_backend,
+    cake_backend_opt_in,
+    cake_policy,
 )
 
 
@@ -89,7 +89,7 @@ def _run(api, X, W, labels, infer_logp, weights, *, scale=1.0, **options):
     assert loss.dtype == logp.dtype == torch.float32
     assert loss.ndim == 0 and logp.shape == labels.shape
     assert dx.dtype == torch.bfloat16 and dx.shape == X.shape and dw.shape == W.shape
-    return dict(loss=loss.detach(), logp=logp.detach(), dX=dx, dW=dw)
+    return {"loss": loss.detach(), "logp": logp.detach(), "dX": dx, "dW": dw}
 
 
 def _same_bits(actual, expected):
@@ -234,7 +234,7 @@ def test_fp32_logits_vs_fp64(
         ignore_frac=0.1,
     )
     inputs = inp.X, inp.W, inp.labels, inp.infer_logp, inp.loss_weights
-    options = dict(chunk_size=chunk_size, scale=-0.625, compact_rows=True)
+    options = {"chunk_size": chunk_size, "scale": -0.625, "compact_rows": True}
     ref = reference_fp64(inp, scale=options["scale"])
     baseline = _run(api, *inputs, **options)
     _same_bits(_run(api, *inputs, fp32_logits=False, **options), baseline)

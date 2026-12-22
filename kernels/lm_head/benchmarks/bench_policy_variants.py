@@ -27,14 +27,12 @@ import json
 import math
 import socket
 import statistics
-import sys
 import time
 from pathlib import Path
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from cake_pplx._backends.cake_lm_head_det_train import cake_backend_opt_in as backend  # noqa: E402
+from cake_pplx._backends.cake_lm_head_det_train import cake_backend_opt_in as backend
 
 H, V = 5120, 129280
 KS = (32, 1024)
@@ -99,25 +97,25 @@ def saved_bytes(tensor):
 
 def quartiles(samples):
     q1, median, q3 = statistics.quantiles(samples, n=4, method="inclusive")
-    return dict(q1=q1, median=median, q3=q3, samples=samples)
+    return {"q1": q1, "median": median, "q3": q3, "samples": samples}
 
 
 def measure(data, captures, variant, args):
     X, W, labels, infer, weights = data
     name, chunk, k, mode = variant
-    opts = dict(
-        objective="policy_centered" if k else "policy",
-        infer_logp=infer,
-        loss_weights=weights,
-        chunk_size=chunk,
-        memory_mode="fast",
-        num_valid_rows=X.size(0),
-        fuse_dw_cast=True,
-        need_dx=True,
-        need_dw=True,
-        grad_weight_dtype=torch.float32,
-        return_logp=True,
-    )
+    opts = {
+        "objective": "policy_centered" if k else "policy",
+        "infer_logp": infer,
+        "loss_weights": weights,
+        "chunk_size": chunk,
+        "memory_mode": "fast",
+        "num_valid_rows": X.size(0),
+        "fuse_dw_cast": True,
+        "need_dx": True,
+        "need_dw": True,
+        "grad_weight_dtype": torch.float32,
+        "return_logp": True,
+    }
     if k:
         ids, logq, tails = captures
         opts.update(
@@ -156,23 +154,23 @@ def measure(data, captures, variant, args):
         if args.progress:
             args.progress.touch()
     peak = torch.cuda.max_memory_allocated()
-    return dict(
-        host=socket.gethostname(),
-        rows=X.size(0),
-        variant=name,
-        chunk=chunk,
-        k=k,
-        ratio_weight=mode,
-        gpu_ms=quartiles(gpu_ms),
-        wall_ms=quartiles(wall_ms),
-        resident_bytes=resident,
-        peak_bytes=peak,
-        peak_above_inputs_bytes=peak - resident,
-        capture_bytes=X.size(0) * (8 * k + 4) if k else 0,
-        mean_tail=float(tails[k].mean()) if k else None,
-        logits_chunk_bytes=min(chunk, X.size(0)) * V * (4 if name == "fp32" else 2),
-        saved_bytes=saved,
-    )
+    return {
+        "host": socket.gethostname(),
+        "rows": X.size(0),
+        "variant": name,
+        "chunk": chunk,
+        "k": k,
+        "ratio_weight": mode,
+        "gpu_ms": quartiles(gpu_ms),
+        "wall_ms": quartiles(wall_ms),
+        "resident_bytes": resident,
+        "peak_bytes": peak,
+        "peak_above_inputs_bytes": peak - resident,
+        "capture_bytes": X.size(0) * (8 * k + 4) if k else 0,
+        "mean_tail": float(tails[k].mean()) if k else None,
+        "logits_chunk_bytes": min(chunk, X.size(0)) * V * (4 if name == "fp32" else 2),
+        "saved_bytes": saved,
+    }
 
 
 def run_shape(rows, output, args):
@@ -223,20 +221,20 @@ def main():
         parser.error(
             "require positive rows, at least one warmup and two measured steps"
         )
-    config = dict(
-        gpu=torch.cuda.get_device_name(),
-        sm=list(torch.cuda.get_device_capability()),
-        torch=str(torch.__version__),
-        cuda=torch.version.cuda,
-        hidden=H,
-        vocab=V,
-        seed=SEED,
-        warmup=args.warmup,
-        steps=args.steps,
-        mode="fast",
-        fp32_dw=True,
-    )
-    output = dict(config=config, results={})
+    config = {
+        "gpu": torch.cuda.get_device_name(),
+        "sm": list(torch.cuda.get_device_capability()),
+        "torch": str(torch.__version__),
+        "cuda": torch.version.cuda,
+        "hidden": H,
+        "vocab": V,
+        "seed": SEED,
+        "warmup": args.warmup,
+        "steps": args.steps,
+        "mode": "fast",
+        "fp32_dw": True,
+    }
+    output = {"config": config, "results": {}}
     if args.json.exists() and args.json.stat().st_size:
         output = json.loads(args.json.read_text())
         if output["config"] != config:

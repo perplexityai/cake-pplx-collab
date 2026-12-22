@@ -172,7 +172,7 @@ def resolve(X, W, labels, objective, cap, weight, ids, logq, tail, fp32):
     ):
         raise ValueError("ratio_cap must be a finite number >= 1")
     if not isinstance(fp32, bool):
-        raise ValueError("fp32_logits must be a bool")
+        raise TypeError("fp32_logits must be a bool")
     if not isinstance(weight, str) or weight not in ("masked", "truncated"):
         raise ValueError("ratio_weight must be 'masked' or 'truncated'")
     if objective == "policy_centered":

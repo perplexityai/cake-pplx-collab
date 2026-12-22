@@ -23,20 +23,20 @@ from pathlib import Path
 
 import pytest
 import torch
-
 from cake_pplx.cake_lm_head_det_train import cake_lm_head_det_train_loss
 from tests.cake.test_helpers.cake_package import cake_package
 from tests.cake_naive import judge_case
-from tests.experimental.test_helpers.cake_lm_head_centered_reference import (
-    make_centered,
-    reference,
-)
 from tests.experimental.test_helpers.cake_lm_head_judge import (
     JUDGE_H,
     JUDGE_V,
     contract_lm_head,
 )
 from tests.experimental.test_helpers.cake_lm_head_loss_reference import rel_l2
+
+from tests.experimental.test_helpers.cake_lm_head_centered_reference import (
+    make_centered,
+    reference,
+)
 
 backend = cake_package("cake.cake_lm_head_det_train", "cake_backend")
 opt_in = cake_package("cake.cake_lm_head_det_train", "cake_backend_opt_in")
@@ -62,7 +62,7 @@ def _forward(inp, kw, **options):
 
 def _outputs(result, grad=None):
     dx, dw = result.backward(grad, grad_weight_dtype=torch.float32)
-    return dict(loss=result.loss, logp=result.logp, dX=dx, dW=dw)
+    return {"loss": result.loss, "logp": result.logp, "dX": dx, "dW": dw}
 
 
 def _same(a, b):
@@ -181,7 +181,7 @@ def test_public_custom_gradient_and_capture_detach(form):
     loss.backward(torch.full_like(loss, -0.5))
     assert kw["topk_infer_logp"].grad is None
     assert kw["tail_infer_prob"].grad is None
-    actual = dict(loss=loss.detach(), logp=logp, dX=inp.X.grad, dW=inp.W.grad)
+    actual = {"loss": loss.detach(), "logp": logp, "dX": inp.X.grad, "dW": inp.W.grad}
     contract_lm_head(actual, inp)
     for name in want:
         torch.testing.assert_close(
@@ -289,9 +289,11 @@ def test_empty_correction_matches_policy(cap):
     ids = kw["topk_ids"].long()
     kw["topk_infer_logp"] = logp.gather(1, ids).float()
     kw["tail_infer_prob"] = logp.exp().scatter_(1, ids, 0.0).sum(1).float()
-    plain = dict(
-        objective="policy", infer_logp=kw["infer_logp"], loss_weights=kw["loss_weights"]
-    )
+    plain = {
+        "objective": "policy",
+        "infer_logp": kw["infer_logp"],
+        "loss_weights": kw["loss_weights"],
+    }
     control = _outputs(_forward(inp, dict(plain, ratio_cap=cap), chunk_size=32))
     _same(_outputs(_forward(inp, kw, chunk_size=32)), control)
     if cap == 2.0:
@@ -307,12 +309,12 @@ def test_empty_correction_matches_policy(cap):
 def test_plain_policy_cap(cap):
     inp, kw = _four_tokens()
     kw["ratio_cap"] = cap
-    plain = dict(
-        objective="policy",
-        ratio_cap=cap,
-        infer_logp=kw["infer_logp"],
-        loss_weights=kw["loss_weights"],
-    )
+    plain = {
+        "objective": "policy",
+        "ratio_cap": cap,
+        "infer_logp": kw["infer_logp"],
+        "loss_weights": kw["loss_weights"],
+    }
     result = _outputs(_forward(inp, plain, chunk_size=3))
     want = reference(inp, kw, mutation="no_centering")
     for name in want:
@@ -350,7 +352,7 @@ def test_chunk_capture_indexing(form, k, v):
 def test_dynamic_chunks_and_repeatability(form, k, v):
     for rows in (0, 1, 37):
         inp, kw = make_centered(rows, 345, k=k, v=v, form=form)
-        options = dict(chunk_size=16, num_valid_rows=int(inp.valid.sum()))
+        options = {"chunk_size": 16, "num_valid_rows": int(inp.valid.sum())}
         actual = _outputs(_forward(inp, kw, **options))
         _same(actual, _outputs(_forward(inp, kw, **options)))
         contract_lm_head(actual, inp, grad_weight_dtype=torch.float32)
@@ -454,12 +456,12 @@ def test_chunk_storage_and_shared_binding():
     """The same ordinary-policy binding can serve all three workspace layouts."""
     inp, kw = make_centered(39, 6523, k=32, v=4096)
     chunk = 16
-    common = dict(
-        infer_logp=kw["infer_logp"],
-        loss_weights=kw["loss_weights"],
-        chunk_size=chunk,
-        num_valid_rows=int(inp.valid.sum()),
-    )
+    common = {
+        "infer_logp": kw["infer_logp"],
+        "loss_weights": kw["loss_weights"],
+        "chunk_size": chunk,
+        "num_valid_rows": int(inp.valid.sum()),
+    }
     plain = _forward(inp, dict(common, objective="policy"))
     centered = _forward(inp, {**kw, **common})
     precise = _forward(inp, dict(common, objective="policy", fp32_logits=True))
@@ -481,27 +483,27 @@ def test_chunk_storage_and_shared_binding():
 def test_invalid_host_arguments():
     inp, kw = make_centered(4, 122, v=512)
     bad = [
-        dict(ratio_weight="unknown"),
-        dict(topk_ids=None),
-        dict(topk_infer_logp=None),
-        dict(tail_infer_prob=None),
-        dict(topk_ids=kw["topk_ids"].long()),
-        dict(topk_infer_logp=kw["topk_infer_logp"].double()),
-        dict(tail_infer_prob=kw["tail_infer_prob"].bfloat16()),
-        dict(topk_ids=kw["topk_ids"][:3]),
-        dict(topk_infer_logp=kw["topk_infer_logp"][:, :-1].contiguous()),
-        dict(tail_infer_prob=kw["tail_infer_prob"][:, None]),
-        dict(fp32_logits=True),
-        dict(fp32_logits=1),
-        dict(objective="ce"),
-        dict(objective="policy"),
+        {"ratio_weight": "unknown"},
+        {"topk_ids": None},
+        {"topk_infer_logp": None},
+        {"tail_infer_prob": None},
+        {"topk_ids": kw["topk_ids"].long()},
+        {"topk_infer_logp": kw["topk_infer_logp"].double()},
+        {"tail_infer_prob": kw["tail_infer_prob"].bfloat16()},
+        {"topk_ids": kw["topk_ids"][:3]},
+        {"topk_infer_logp": kw["topk_infer_logp"][:, :-1].contiguous()},
+        {"tail_infer_prob": kw["tail_infer_prob"][:, None]},
+        {"fp32_logits": True},
+        {"fp32_logits": 1},
+        {"objective": "ce"},
+        {"objective": "policy"},
     ]
     for k in (0, 513):
         bad.append(
-            dict(
-                topk_ids=torch.zeros(4, k, device="cuda", dtype=torch.int32),
-                topk_infer_logp=torch.zeros(4, k, device="cuda"),
-            )
+            {
+                "topk_ids": torch.zeros(4, k, device="cuda", dtype=torch.int32),
+                "topk_infer_logp": torch.zeros(4, k, device="cuda"),
+            }
         )
     for replacement in bad:
         with pytest.raises((ValueError, TypeError)):
@@ -509,9 +511,11 @@ def test_invalid_host_arguments():
     wider, oversized = make_centered(4, 122, v=2048, k=1025)
     with pytest.raises((ValueError, TypeError)):
         _forward(wider, oversized)
-    plain = dict(
-        objective="policy", infer_logp=kw["infer_logp"], loss_weights=kw["loss_weights"]
-    )
+    plain = {
+        "objective": "policy",
+        "infer_logp": kw["infer_logp"],
+        "loss_weights": kw["loss_weights"],
+    }
     for cap in (0.99, math.nan, math.inf, -math.inf, True, "2"):
         for options in (kw, plain):
             with pytest.raises((ValueError, TypeError)):
@@ -553,6 +557,7 @@ def test_capture_assertion_in_subprocess(kind):
         [sys.executable, "-c", script],
         cwd=Path(__file__).resolve().parents[2],
         capture_output=True,
+        check=False,
         text=True,
         timeout=600,
     )

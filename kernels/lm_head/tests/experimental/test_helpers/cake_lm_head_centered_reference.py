@@ -22,7 +22,6 @@ gradient would differentiate those coefficients and is not the requested dZ.
 import math
 
 import torch
-
 from tests.experimental.test_helpers.cake_lm_head_judge import judge_inputs
 
 
@@ -63,16 +62,16 @@ def make_centered(
     outside = torch.ones_like(logp, dtype=torch.bool).scatter_(1, ids, False)
     tail = (logp.exp() * outside).sum(1)
     qtail = tail / cap * torch.where(t % 2 == 1, -0.4, 0.15).exp()
-    return inp, dict(
-        objective="policy_centered",
-        ratio_cap=cap,
-        ratio_weight=form,
-        infer_logp=infer.float(),
-        loss_weights=weights,
-        topk_ids=ids.int(),
-        topk_infer_logp=logq.float(),
-        tail_infer_prob=qtail.float(),
-    )
+    return inp, {
+        "objective": "policy_centered",
+        "ratio_cap": cap,
+        "ratio_weight": form,
+        "infer_logp": infer.float(),
+        "loss_weights": weights,
+        "topk_ids": ids.int(),
+        "topk_infer_logp": logq.float(),
+        "tail_infer_prob": qtail.float(),
+    }
 
 
 def reference(inp, kw, dtype=torch.float64, *, mutation=None, scale=1.0):
@@ -128,9 +127,9 @@ def reference(inp, kw, dtype=torch.float64, *, mutation=None, scale=1.0):
         dz = dz + weight[:, None] * correction
     if mutation == "label_outside_ids_dropped":
         dz[~(ids == y).any(1)] = 0
-    return dict(
-        loss=loss.sum(),
-        logp=torch.where(inp.valid, selected, 0.0),
-        dX=(dz @ w) * scale,
-        dW=(dz.T @ x) * scale,
-    )
+    return {
+        "loss": loss.sum(),
+        "logp": torch.where(inp.valid, selected, 0.0),
+        "dX": (dz @ w) * scale,
+        "dW": (dz.T @ x) * scale,
+    }
