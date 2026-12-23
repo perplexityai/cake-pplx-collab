@@ -306,6 +306,70 @@ def test_strict_fp32_cap(boundary):
         assert bool(dw.any()) == live, (boundary, side)
 
 
+@pytest.mark.parametrize("k", [1, 32])
+def test_small_capture_tail_fast_path(k, monkeypatch):
+    """Compare mixed cap decisions to the positive-sum path on the same BF16 logits."""
+    policy = cake_package("cake.cake_lm_head_det_train", "cake_policy")
+    tail = policy._tail
+    n, h, v = 10, 512, 129280
+    x = torch.eye(n, h, device="cuda", dtype=torch.bfloat16)
+    w = x.new_zeros((v, h))
+    w[:, :n] = ((torch.arange(v, device="cuda") % 43 - 21) / 8)[:, None]
+    # All captured IDs share a tile (and a mask word). Each pair samples
+    # first a captured ID, then an outside ID in that same tile.
+    ids = torch.arange(64, 64 + k, device="cuda", dtype=torch.int32)
+    ids = ids.expand(n, k).contiguous()
+    labels = torch.tensor([64, 96] * 5, device="cuda")
+    w[64 : 64 + k, :n] = 12 - math.log(k)
+    w[64 : 64 + k, :2] += 7
+    w[96, :n] = 10
+    # One-hot X exposes the exact projection and one dW column per row.
+    q = policy.tail_mass(w[:, :n].T.contiguous(), ids) / 2
+    q[:2] *= 0.25
+    q[2:4] = q[2:4].nextafter(torch.zeros_like(q[2:4]))
+    # Rows 4 and 5 stay exactly at the cap.
+    q[6:8] = q[6:8].nextafter(torch.ones_like(q[6:8]))
+    q[8], q[9] = 0.99, 0.5  # inactive tails, only row 8 has over-cap IDs
+    logq = ((1 - q) / k).log()[:, None].expand(n, k).contiguous()
+
+    def run(form):
+        return _outputs(
+            opt_in.forward_loss(
+                x,
+                w,
+                labels,
+                objective="policy_centered",
+                ratio_weight=form,
+                infer_logp=torch.full_like(q, -40),
+                loss_weights=torch.ones_like(q),
+                topk_ids=ids,
+                topk_infer_logp=logq,
+                tail_infer_prob=q,
+                memory_mode="fast",
+                num_valid_rows=n,
+                grad_weight_dtype=torch.float32,
+            )
+        )
+
+    def fallback(module, z, labels, rows, ids, stats=None, qtail=None, cap=None):
+        nonlocal called
+        called = True
+        assert stats is not None and qtail is not None and cap == 2.0
+        return tail(module, z, labels, rows, ids)
+
+    for form in FORMS:
+        actual = run(form)
+        called = False
+        with monkeypatch.context() as patch:
+            patch.setattr(policy, "_tail", fallback)
+            _same(actual, run(form))
+        assert called
+        if form == "masked":
+            # The sampled ratios are over the cap. Only the correction is live.
+            live = actual["dW"][:, :n].any(dim=0)
+            assert live.tolist() == [True] * 4 + [False] * 4 + [True, False]
+
+
 @pytest.mark.parametrize("cap", [1.25, 2.0, 5.0])
 def test_empty_correction_matches_policy(cap):
     inp, kw = make_centered(77, 812, cap=cap)

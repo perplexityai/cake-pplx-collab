@@ -1052,6 +1052,45 @@ python benchmarks/bench_policy_variants.py --json policy.json --warmup 3 --steps
 | 16,384 | FP32 logits | — | 2,048 | 54.997 [54.505, 55.481] | +7.612 | 1.161× | 7,492.7 | -505.0 | 6,037.9 | 505.0 | 2,525.0 |
 | 16,384 | FP32 logits | — | 1,365 | 63.192 [62.760, 63.904] | +15.808 | 1.334× | 7,324.3 | -673.4 | 5,869.5 | 336.6 | 2,525.0 |
 
+### Paired policy measurements in 0.5.1
+
+| Setting | Value |
+| --- | --- |
+| GPU and inputs | One B200, CUDA 13.0, same tensor shapes, dtypes and input generator as above. The default BF16 policy always uses chunk 4,096. |
+| Baseline | 0.5.0 at `abf79f84f11ea30b291973d740894ae1fc85036b`, measured again alongside 0.5.1. |
+| Timing | Eager forward + backward with warm-cache CUDA events, six warmups and 30 samples per variant. Each six-round cycle uses all six orders of the three variants. |
+| Statistics | Latencies are medians. Ratios are medians of paired observations. Brackets give the first and third quartiles. |
+| Checks | Bitwise equality with 0.5.0 and across repeats for loss, logp, dX and dW. Saved dZ and dW accumulator sizes were unchanged. |
+| Independent repeat | With 24 samples per variant, K = 32 took 1.007–1.036× the default step time across both row counts and both weighting rules. |
+
+| Valid rows | Variant | K | Chunk | Default ms | 0.5.0 ms | 0.5.1 ms [Q1, Q3] | 0.5.1 / default | 0.5.0 / 0.5.1 [Q1, Q3] | Peak MiB | Δ peak vs 0.5.0 MiB |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,096 | masked | 32 | 4,096 | 11.638 | 14.860 | 12.248 [11.590, 12.423] | 1.039 | 1.219 [1.190, 1.244] | 4,992.2 | +0.0 |
+| 4,096 | truncated | 32 | 4,096 | 11.605 | 14.588 | 12.035 [11.811, 12.389] | 1.044 | 1.215 [1.185, 1.243] | 4,992.2 | +0.0 |
+| 4,096 | masked | 1024 | 4,096 | 11.311 | 14.708 | 12.724 [12.465, 13.029] | 1.119 | 1.151 [1.128, 1.182] | 5,023.4 | +0.0 |
+| 4,096 | truncated | 1024 | 4,096 | 11.415 | 14.766 | 12.853 [12.492, 13.057] | 1.123 | 1.151 [1.119, 1.170] | 5,023.4 | +0.0 |
+| 4,096 | FP32 logits | — | 4,096 | 11.813 | 13.843 | 12.861 [12.659, 13.029] | 1.080 | 1.076 [1.058, 1.109] | 4,991.2 | +0.0 |
+| 4,096 | FP32 logits | — | 2,048 | 11.444 | 14.909 | 13.813 [13.672, 14.321] | 1.207 | 1.070 [1.047, 1.081] | 7,012.2 | +0.0 |
+| 4,096 | FP32 logits | — | 1,365 | 11.552 | 17.935 | 17.365 [16.970, 17.787] | 1.480 | 1.035 [1.018, 1.055] | 6,843.8 | +0.0 |
+| 16,384 | masked | 32 | 4,096 | 48.468 | 60.138 | 48.619 [47.496, 50.663] | 1.013 | 1.244 [1.186, 1.276] | 8,001.7 | +0.0 |
+| 16,384 | truncated | 32 | 4,096 | 48.158 | 60.066 | 49.143 [46.974, 50.575] | 1.009 | 1.221 [1.170, 1.292] | 8,001.7 | +0.0 |
+| 16,384 | masked | 1024 | 4,096 | 47.477 | 60.684 | 51.758 [50.211, 53.673] | 1.082 | 1.149 [1.092, 1.237] | 8,125.7 | +0.0 |
+| 16,384 | truncated | 1024 | 4,096 | 47.547 | 60.150 | 51.647 [50.558, 54.028] | 1.103 | 1.171 [1.104, 1.212] | 8,125.7 | +0.0 |
+| 16,384 | FP32 logits | — | 4,096 | 48.598 | 55.764 | 52.333 [51.363, 52.994] | 1.074 | 1.073 [1.046, 1.095] | 7,997.7 | +0.0 |
+| 16,384 | FP32 logits | — | 2,048 | 48.520 | 57.423 | 53.652 [53.067, 54.884] | 1.111 | 1.066 [1.041, 1.083] | 7,492.7 | +0.0 |
+| 16,384 | FP32 logits | — | 1,365 | 49.014 | 65.998 | 62.562 [61.690, 63.598] | 1.279 | 1.059 [1.033, 1.079] | 7,324.3 | +0.0 |
+
+#### K = 32 with a full tail reduction
+
+Setting every `tail_infer_prob` to zero forces the full scan. This stress case uses 24 measured samples per variant after six warmups.
+
+| Valid rows | Variant | K | Chunk | Default ms | 0.5.0 ms | 0.5.1 ms [Q1, Q3] | 0.5.1 / default | 0.5.0 / 0.5.1 [Q1, Q3] | Peak MiB | Δ peak vs 0.5.0 MiB |
+| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,096 | masked | 32 | 4,096 | 11.302 | 14.587 | 12.557 [12.234, 13.084] | 1.105 | 1.164 [1.120, 1.185] | 4,992.2 | +0.0 |
+| 4,096 | truncated | 32 | 4,096 | 11.390 | 14.506 | 12.660 [12.455, 12.908] | 1.105 | 1.149 [1.121, 1.179] | 4,992.2 | +0.0 |
+| 16,384 | masked | 32 | 4,096 | 46.570 | 59.991 | 51.032 [50.316, 53.942] | 1.110 | 1.170 [1.091, 1.215] | 8,001.7 | +0.0 |
+| 16,384 | truncated | 32 | 4,096 | 47.635 | 59.067 | 52.281 [51.006, 53.814] | 1.110 | 1.132 [1.087, 1.196] | 8,001.7 | +0.0 |
+
 ## Candidate-support entry points (`cake_support.py`)
 
 ```python
