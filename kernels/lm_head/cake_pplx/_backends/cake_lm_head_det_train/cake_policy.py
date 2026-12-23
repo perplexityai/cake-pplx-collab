@@ -239,12 +239,7 @@ def _tail(module, z, labels, rows, ids, stats=None, qtail=None, cap=None):
     n, v = z.shape
     mask = torch.zeros((n, v // 32), dtype=torch.int32, device=z.device)
     mass = torch.empty(n, dtype=torch.float32, device=z.device)
-    if (
-        stats is None
-        or ids.shape[1] > 32
-        or v > 262144
-        or stats.shape[1] * 256 != v
-    ):
+    if stats is None or ids.shape[1] > 32 or v > 262144 or stats.shape[1] * 256 != v:
         stats = qtail = mass[:0]
         cap = 0.0
     module.tail(z, labels, rows, ids, mask, _partials(z), mass, stats, qtail, cap)
