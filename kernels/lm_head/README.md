@@ -5,6 +5,8 @@ Cake `lm_head` training kernels. Public modules:
 - `cake_pplx.cake_lm_head_det_train`
 - `cake_pplx.cake_lm_head_nondet_train`
 
+Version 0.5.0 adds [score centering, a configurable policy cap and optional FP32 logits](cake_pplx/_backends/cake_lm_head_det_train/README.md#policy-variants) to the deterministic loss. The default policy still uses BF16 logits and a cap of 2.
+
 Install this family alone, pinned to a commit:
 
 ```bash

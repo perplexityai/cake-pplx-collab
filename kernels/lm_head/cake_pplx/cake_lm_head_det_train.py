@@ -123,6 +123,12 @@ def cake_lm_head_det_train_loss(
     loss_div: Optional[float] = None,
     infer_logp: Optional[torch.Tensor] = None,
     loss_weights: Optional[torch.Tensor] = None,
+    ratio_cap: float = 2.0,
+    ratio_weight: str = "masked",
+    topk_ids: Optional[torch.Tensor] = None,
+    topk_infer_logp: Optional[torch.Tensor] = None,
+    tail_infer_prob: Optional[torch.Tensor] = None,
+    fp32_logits: bool = False,
     chunk_size: int = 4096,
     return_logp: bool = False,
     grad_weight_dtype: torch.dtype = torch.bfloat16,
@@ -142,7 +148,7 @@ def cake_lm_head_det_train_loss(
 
     Computes the projection ``z = X @ W^T`` over token chunks of ``chunk_size``
     rows, the per-row log-probability of the selected token
-    ``logp_t = z[t, y_t] - logsumexp_v z[t, v]`` and one of two objectives,
+    ``logp_t = z[t, y_t] - logsumexp_v z[t, v]`` and the requested objective,
     without ever materializing a vocabulary-sized tensor of more than
     ``chunk_size`` rows.  The forward already produces the FP32 gradient
     accumulators of the trainable inputs (three GEMMs per chunk, no logits
@@ -162,10 +168,12 @@ def cake_lm_head_det_train_loss(
         ``logp = 0``).
     objective : str
         ``"ce"``: ``loss = -sum(logp[valid]) / loss_div``.
-        ``"policy"``: ``loss = -sum(loss_weights * min(exp(logp - infer_logp), 2))``
-        over valid rows; the per-row logit-gradient scale is
-        ``-loss_weights_t * ratio_t`` when ``ratio_t <= 2`` and ``0`` above the
-        clipping boundary.
+        ``"policy"`` sums ``-loss_weights_t * min(ratio_t, ratio_cap)``
+        over valid rows, where ``ratio = exp(logp - infer_logp)``. Its
+        derivative is live at equality and zero above the cap.
+        ``"policy_centered"`` uses BF16 logits and the sampler capture below.
+        Its backward applies the score correction in the backend README
+        with the correction coefficients held constant.
     loss_div : Optional[float]
         Positive scalar divisor of the cross-entropy objective (caller-supplied,
         never replaced by a local token mean).  Required for ``"ce"``.
@@ -174,6 +182,25 @@ def cake_lm_head_det_train_loss(
     loss_weights : Optional[torch.Tensor]
         FP32 ``[T]`` signed weights of the policy objective; they already
         include masking and normalization (ignored rows carry weight 0).
+    ratio_cap : float
+        Finite policy ratio cap of at least 1. Defaults to 2.
+    ratio_weight : str
+        Above the cap, ``"masked"`` assigns zero gradient weight.
+        The centered objective also accepts ``"truncated"`` for weight
+        ``ratio_cap``. Both forms apply the centering term to clipped rows.
+    topk_ids : Optional[torch.Tensor]
+        Centered policy only. Unique int32 token IDs per valid row,
+        shape ``[T, K]``, with ``1 <= K <= min(V, 1024)``.
+    topk_infer_logp : Optional[torch.Tensor]
+        Finite nonpositive FP32 sampler log-probabilities aligned with
+        ``topk_ids``, shape ``[T, K]``, independent of ``infer_logp``.
+    tail_infer_prob : Optional[torch.Tensor]
+        FP32 sampler probability outside the captured IDs, shape ``[T]``,
+        in ``[0, 1]``. The three capture tensors receive no gradients.
+    fp32_logits : bool
+        For ordinary policy, keep the projection in FP32 through row
+        statistics, log-probability, clipping, loss and gradient calculation.
+        The default rounds the projection to BF16.
     chunk_size : int
         Token chunk ``C`` (default 4096).  Every logits / dlogits / probability
         buffer spans at most ``C`` tokens; a batch smaller than ``C`` is one
@@ -187,7 +214,7 @@ def cake_lm_head_det_train_loss(
         cast once at the output boundary.  Through this autograd entry the
         value must equal ``W.dtype`` (the autograd engine casts every gradient
         to its leaf's dtype); an FP32 ``dW`` for a BF16 ``W`` is available from
-        the explicit ``cake_backend.forward_loss`` / ``backward_loss`` pair.
+        the explicit ``cake_backend_opt_in.forward_loss`` / ``backward_loss`` pair.
     backend : str
         Only ``"cake"``.
     compact_rows : bool, optional
@@ -314,13 +341,13 @@ def cake_lm_head_det_train_loss(
 
     Notes
     -----
-    Fixed sequential chunk order, no atomics: ``loss``, ``logp``, ``dX`` and
+    Fixed sequential chunk order, no floating-point atomics: ``loss``, ``logp``, ``dX`` and
     ``dW`` are bitwise reproducible run to run.  The det name is the mode, so
     there is no ``deterministic`` keyword (passing one is a ``TypeError``);
     torch's deterministic mode (``torch.use_deterministic_algorithms``)
     changes nothing.
 
-    Precision boundary: BF16 GEMM output promoted to FP32 for the max /
+    Default precision boundary: BF16 GEMM output promoted to FP32 for the max /
     log-sum-exp / loss arithmetic, BF16 ``dlogits``, FP32 ``dW`` accumulation
     with one cast at the output, BF16 ``dX`` (FP32 accumulation, one cast).
     Both gradients fold each row's FP32 label residual -- the part of its
@@ -339,7 +366,12 @@ def cake_lm_head_det_train_loss(
     forms the gradient accumulators instead of the checkpointed forward (one
     gradient pass per step); every output is bitwise the same.
 
-    A call with neither ``memory_mode`` nor ``num_valid_rows`` whose ``W``
+    Centering, FP32 logits and nondefault caps use the fast form.
+    They compute gradient state in the fused forward even inside a
+    non-reentrant checkpoint. Explicit budget mode is unsupported for them.
+    Their extra row library loads on first use.
+
+    Otherwise, a call with neither ``memory_mode`` nor ``num_valid_rows`` whose ``W``
     requires no gradient runs the backend's default entry (``cake_backend``)
     after this function's argument checks (``check_num_valid_rows``, then
     ``memory_mode`` and ``num_valid_rows`` against ``None``, then
@@ -391,7 +423,12 @@ def cake_lm_head_det_train_loss(
         )
     if check_num_valid_rows and num_valid_rows is None:
         raise ValueError(_knobs.CHECK_WITHOUT_COUNT)
-    if _opt_in_call(W, memory_mode, num_valid_rows):
+    from ._backends.cake_lm_head_det_train import cake_policy
+
+    if _opt_in_call(W, memory_mode, num_valid_rows) or cake_policy.requested(
+        objective, ratio_cap, ratio_weight, topk_ids, topk_infer_logp,
+        tail_infer_prob, fp32_logits,
+    ):
         return _cake_backend_opt_in().cake_lm_head_det_train_loss(
             X,
             W,
@@ -400,6 +437,12 @@ def cake_lm_head_det_train_loss(
             loss_div=loss_div,
             infer_logp=infer_logp,
             loss_weights=loss_weights,
+            ratio_cap=ratio_cap,
+            ratio_weight=ratio_weight,
+            topk_ids=topk_ids,
+            topk_infer_logp=topk_infer_logp,
+            tail_infer_prob=tail_infer_prob,
+            fp32_logits=fp32_logits,
             chunk_size=chunk_size,
             return_logp=return_logp,
             grad_weight_dtype=grad_weight_dtype,

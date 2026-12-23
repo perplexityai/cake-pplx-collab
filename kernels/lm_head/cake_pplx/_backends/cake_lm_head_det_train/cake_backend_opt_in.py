@@ -90,7 +90,7 @@ from typing import Any, Callable, ClassVar, NamedTuple, Optional, Union, cast
 
 import torch
 
-from . import cake_backend as _main
+from . import cake_backend as _main, cake_policy
 from .cake_jit import (
     GEMM_STAGES,
     load_cake_lm_head_det_loss_module,
@@ -4091,8 +4091,21 @@ class _Binding:
     def _launch(self, keys: tuple, t: dict[str, Any], dw_stream: str = "auto") -> None:
         plan, launches = self.plan, self.launches
 
+        policy = t.get("policy")
+
         def run_key(key) -> None:
             stage = key[0]
+            if policy is not None:
+                index = key[1]
+                if stage == "row_grad" and policy.writes_grad:
+                    return  # finalize already wrote the complete dZ and label residual
+                if policy.fp32 and stage == "row_finalize":
+                    policy.finalize(t, plan, index)
+                    return
+                if policy.fp32 and _gemm_form(stage) and base_stage(stage) == "gemm_logits":
+                    x = _slot_values(stage, t, plan, index)["A"]
+                    t["projection"] = cake_policy.project(x, t["W"])
+                    return
             host = HOST_STAGES.get(stage)
             if host is not None:
                 host(
@@ -4108,6 +4121,8 @@ class _Binding:
             ):  # descriptors of a pointer-ABI stage see the fresh tensors
                 launch.prepare(*arguments)
             launch.entry(*arguments)
+            if policy is not None and stage == "row_finalize":
+                policy.finalize(t, plan, key[1])
 
         _run_split_keys(self.plan, self.device_index, keys, run_key, dw_stream)
 
@@ -4124,6 +4139,7 @@ class _Binding:
         capture: Optional[dict] = None,
         dw_acc: Optional[torch.Tensor] = None,
         fold_out: Optional[dict] = None,
+        policy: Optional[cake_policy.Policy] = None,
     ):
         """One forward through the remembered launches; ``dw_stream`` is the call's dW side-stream mode
         (:func:`dw_stream_mode`), a launch placement outside the binding.  ``capture`` (a loss forward of a zero-weight
@@ -4147,6 +4163,8 @@ class _Binding:
         self._check_hidden(hidden)
         early = hidden is None and bool(self.forward_early or self.forward_early_labels)
         t: dict[str, Any] = dict(X=_prepare_x(X, p, plan.compact), W=W)
+        if policy is not None:
+            t["policy"] = policy
         if capture is not None:
             if not (p.entry == "loss" and plan.compact and infer_logp is not None):
                 raise ValueError(
@@ -5135,6 +5153,12 @@ def forward_loss(
     loss_div=None,
     infer_logp: Optional[torch.Tensor] = None,
     loss_weights: Optional[torch.Tensor] = None,
+    ratio_cap: float = 2.0,
+    ratio_weight: str = "masked",
+    topk_ids: Optional[torch.Tensor] = None,
+    topk_infer_logp: Optional[torch.Tensor] = None,
+    tail_infer_prob: Optional[torch.Tensor] = None,
+    fp32_logits: bool = False,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     need_dx: bool = True,
     need_dw: bool = True,
@@ -5150,6 +5174,7 @@ def forward_loss(
     num_valid_rows=None,
     check_num_valid_rows: bool = False,
     return_logp: bool = True,
+    _policy: Optional[cake_policy.Policy] = None,
     _cast_fold: bool = False,
     _one_chunk_count: bool = True,
 ) -> ForwardResult:
@@ -5227,6 +5252,17 @@ def forward_loss(
     hidden count), whose split decision can differ."""
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}")
+    policy = _policy or cake_policy.resolve(
+        X, W, labels, objective, ratio_cap, ratio_weight, topk_ids, topk_infer_logp, tail_infer_prob, fp32_logits
+    )
+    if policy is not None:
+        if backend != "cake" or memory_mode not in (None, "fast", MEMORY_AUTO):
+            raise ValueError("extended policy requires backend='cake' and fast memory mode")
+        objective, memory_mode = "policy", "fast"
+        if policy.fp32:
+            # The counted prologue and the zero-weight logp-only GEMM both
+            # project to BF16. Keep every valid row on the FP32 projection.
+            hidden_count = False
     problem = validate_lm_head_det_inputs(
         X,
         W,
@@ -5239,6 +5275,10 @@ def forward_loss(
         grad_weight_dtype=grad_weight_dtype,
         entry="loss",
     )
+    if policy is not None:
+        if infer_logp.device != X.device or loss_weights.device != X.device:
+            raise ValueError("infer_logp and loss_weights must be on the same CUDA device as X")
+        policy.check(labels, problem.vocab)
     stream_mode = dw_stream_mode(dw_stream)
     tuning = _resolve_gemm_tuning(gemm_tuning)
     T = problem.num_rows
@@ -5290,7 +5330,8 @@ def forward_loss(
     if given is None:
         # tensors on another device: the plain path raises the placement error
         split = (
-            zero_weight_split(problem, compact)
+            (policy is None or not policy.fp32)
+            and zero_weight_split(problem, compact)
             and loss_weights is not None
             and loss_weights.device == labels.device == X.device
         )
@@ -5783,8 +5824,11 @@ def forward_loss(
             capture=terms,
             dw_acc=arena,
             fold_out=fold_out,
+            policy=policy,
         )
         memory, plan = binding.memory, binding.plan
+        if policy is not None:
+            memory = policy.memory_report(memory, plan)
     hc = arena = None
     if terms is not None:
         # after the binding's per-call buffers went back to the allocator: only the two term buffers remain of them
@@ -8689,6 +8733,7 @@ class CakeLMHeadDetLossFunction(torch.autograd.Function):
         memory_mode,
         num_valid_rows,
         check_num_valid_rows,
+        policy=None,
     ):
         need_dx, need_dw = bool(ctx.needs_input_grad[0]), bool(ctx.needs_input_grad[1])
         # the backward's compact dX cast folds label residuals only for a head that is a leaf requiring a gradient
@@ -8728,11 +8773,14 @@ class CakeLMHeadDetLossFunction(torch.autograd.Function):
                         memory_mode,
                         num_valid_rows,
                         check_num_valid_rows,
+                        policy,
                     )
             CakeLMHeadDetLossFunction._setup(
                 ctx, X, grad_weight_dtype, backend, memory_mode
             )
-            ckpt = _main._checkpoint_pass()
+            # A capture is consumed here, never parked in a checkpoint's
+            # scalar options or used as a cache key.
+            ckpt = _main._checkpoint_pass() if policy is None else None
             if ckpt is None:
                 # other saved-tensor hooks on top (CPU offload such as save_on_cpu): the forward's slab sums fold, as
                 # in 0.3.2 -- a fold in the backward would pass the head through those hooks (a copy of W each step)
@@ -8813,6 +8861,7 @@ class CakeLMHeadDetLossFunction(torch.autograd.Function):
             return_logp=bool(return_logp),
             _cast_fold=cast_fold,
             _one_chunk_count=ckpt is None,
+            _policy=policy,
         )
         CakeLMHeadDetLossFunction._setup(
             ctx, X, grad_weight_dtype, backend, memory_mode
@@ -8914,7 +8963,7 @@ class CakeLMHeadDetLossFunction(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_loss, grad_logp=None):
-        none = (None,) * 20
+        none = (None,) * len(ctx.needs_input_grad)
         if grad_loss is None:
             return none
         if ctx.released:
@@ -10220,6 +10269,12 @@ def cake_lm_head_det_train_loss(
     loss_div=None,
     infer_logp: Optional[torch.Tensor] = None,
     loss_weights: Optional[torch.Tensor] = None,
+    ratio_cap: float = 2.0,
+    ratio_weight: str = "masked",
+    topk_ids: Optional[torch.Tensor] = None,
+    topk_infer_logp: Optional[torch.Tensor] = None,
+    tail_infer_prob: Optional[torch.Tensor] = None,
+    fp32_logits: bool = False,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     return_logp: bool = False,
     grad_weight_dtype: torch.dtype = torch.bfloat16,
@@ -10323,7 +10378,14 @@ def cake_lm_head_det_train_loss(
     if check_num_valid_rows and num_valid_rows is None:
         raise ValueError(_CHECK_WITHOUT_COUNT)
     mode = _resolve_memory_mode(memory_mode)
-    if num_valid_rows is None and (
+    policy = cake_policy.resolve(
+        X, W, labels, objective, ratio_cap, ratio_weight, topk_ids, topk_infer_logp, tail_infer_prob, fp32_logits
+    )
+    if policy is not None:
+        if mode not in ("fast", MEMORY_AUTO):
+            raise ValueError("extended policy requires fast memory mode")
+        mode = "fast"
+    if policy is None and num_valid_rows is None and (
         mode == "fast" or (mode == MEMORY_AUTO and not _auto_reaches(backend, X, W))
     ):
         return _main.cake_lm_head_det_train_loss(
@@ -10391,6 +10453,7 @@ def cake_lm_head_det_train_loss(
             num_valid_rows=num_valid_rows,
             check_num_valid_rows=check_num_valid_rows,
             return_logp=bool(return_logp),
+            _policy=policy,
         )
         return (result.loss, result.logp) if return_logp else result.loss
     loss, logp = CakeLMHeadDetLossFunction.apply(
@@ -10414,6 +10477,7 @@ def cake_lm_head_det_train_loss(
         mode,
         num_valid_rows,
         check_num_valid_rows,
+        policy,
     )
     return (loss, logp.detach()) if return_logp else loss
 
