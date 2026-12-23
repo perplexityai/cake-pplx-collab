@@ -151,6 +151,47 @@ def test_uncapped_gradient_uses_unrounded_nonlabel_logits():
     assert result["dX"][0, 1] == dz[1].bfloat16() / 32
 
 
+def test_packed_fp32_label_lanes_and_residual():
+    """Place the label in every lane at the start, across a tile edge and at V-1."""
+    labels = torch.tensor(
+        [*range(8), *range(2040, 2056), *range(2296, 2304), -100], device="cuda"
+    )
+    tokens = labels[:-1]
+    rows = len(labels)
+    X = torch.eye(rows, 512, dtype=torch.bfloat16, device="cuda")
+    W = X.new_zeros((2304, 512))
+    W[:, :rows] = -128
+    W[tokens, :rows] = 0
+    W[tokens, rows] = 1  # dX[:, rows] sums the 32 active dZ columns.
+    weights = torch.full((rows,), 1.003, device="cuda")
+    weights[1::2].neg_()
+    result = _run(
+        "explicit",
+        X,
+        W,
+        labels,
+        torch.full_like(weights, -math.log(32)),
+        weights,
+        fp32_logits=True,
+        compact_rows=False,  # The packed store must zero the ignored row itself.
+        chunk_size=17,
+    )
+
+    # The identity input exposes each row of dZ in one column of dW.
+    # At ratio 1, nonlabels round to +/-1/32. Only the label keeps all bits.
+    w = weights[:-1]
+    expected = torch.zeros_like(result["dW"])
+    expected[tokens, : len(tokens)] = w.sign() / 32
+    expected[tokens, torch.arange(len(tokens), device="cuda")] = -w * (31 / 32)
+    torch.testing.assert_close(result["dW"], expected, rtol=0, atol=5e-6)
+    # Cancellation makes a missing or misindexed label residual visible in BF16.
+    torch.testing.assert_close(
+        result["dX"][:-1, rows].float(), (w.sign() - w) * (31 / 32), rtol=0, atol=2e-5
+    )
+    assert torch.count_nonzero(result["dX"][-1]) == 0
+    assert result["logp"][-1] == 0
+
+
 @pytest.mark.parametrize("compact", [True, False])
 def test_zero_weight_logp_keeps_projection_precision(compact):
     """Zero-weight rows still expose the FP32 logp, even if every gradient is zero."""

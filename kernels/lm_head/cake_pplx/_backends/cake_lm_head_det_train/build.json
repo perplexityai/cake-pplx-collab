@@ -4535,7 +4535,7 @@
     },
     {
       "arch": "sm_100a",
-      "closure_sha256": "0f82cdb92f33ad4325d9c1a11d9336bd72eaa25b78c20ec785b5a8b9ca06853d",
+      "closure_sha256": "d87b1414d6948e60cbf10b0ab09d7d818f55abd04f22bc735aaee4c34f7db033",
       "entry": "run",
       "gencode": "-gencode=arch=compute_100a,code=sm_100a",
       "min_cuda": "12.9",
@@ -4544,7 +4544,7 @@
       "nvcc_flags_if": [],
       "path": "aot/cake_lm_head_det_loss_policy_sm_100a.so",
       "sha256": {
-        "csrc/policy.cu": "a7cbe6abbf024a8720e95ff7dd2afcca36e4c777f4b498a213a16bac061f8df9"
+        "csrc/policy.cu": "164e6cdc7497a2dc2d16e465fce4f11aa72918bc93ebe5e93e0af433165163d5"
       },
       "sources": [
         "csrc/policy.cu"
@@ -4552,7 +4552,7 @@
     },
     {
       "arch": "sm_103a",
-      "closure_sha256": "75553ae4c2ff1e99a86a9f4ef82c9109d663caf074fbcf21d646626293574e6e",
+      "closure_sha256": "a9bf21fc587efd4cedb23792e681f7bc5627da700aa32fd252254d075057f2f9",
       "entry": "run",
       "gencode": "-gencode=arch=compute_103a,code=sm_103a",
       "min_cuda": "12.9",
@@ -4569,7 +4569,7 @@
       ],
       "path": "aot/cake_lm_head_det_loss_policy_sm_103a.so",
       "sha256": {
-        "csrc/policy.cu": "a7cbe6abbf024a8720e95ff7dd2afcca36e4c777f4b498a213a16bac061f8df9"
+        "csrc/policy.cu": "164e6cdc7497a2dc2d16e465fce4f11aa72918bc93ebe5e93e0af433165163d5"
       },
       "sources": [
         "csrc/policy.cu"
@@ -4577,7 +4577,7 @@
     },
     {
       "arch": "sm_107a",
-      "closure_sha256": "65bde46067a0edc94913c275d040fde210efbbcfda6cce2c246f85ae54af2da4",
+      "closure_sha256": "dcab13652e59a581029dc6e5f208f2b2da5df87566b7580a6a465d65faddbe11",
       "entry": "run",
       "gencode": "-gencode=arch=compute_107a,code=sm_107a",
       "min_cuda": "13.5",
@@ -4586,7 +4586,7 @@
       "nvcc_flags_if": [],
       "path": "aot/cake_lm_head_det_loss_policy_sm_107a.so",
       "sha256": {
-        "csrc/policy.cu": "a7cbe6abbf024a8720e95ff7dd2afcca36e4c777f4b498a213a16bac061f8df9"
+        "csrc/policy.cu": "164e6cdc7497a2dc2d16e465fce4f11aa72918bc93ebe5e93e0af433165163d5"
       },
       "sources": [
         "csrc/policy.cu"

@@ -76,6 +76,10 @@ class Policy:
             temporary["policy_logsum"] = rows * 4
         else:
             temporary["capture_mask"] = rows * (vocab // 8)
+            if plan.need_dx or plan.need_dw:
+                fix_bytes = rows * (self.ids.shape[1] + 1) * 2
+                if fix_bytes > temporary["capture_mask"]:
+                    temporary["capture_fixups"] = fix_bytes
             temporary["tail_mass"] = rows * 4
             temporary["center_coefficient"] = rows * 4
         return dict(
@@ -120,7 +124,12 @@ class Policy:
             else:
                 rows = empty
                 ids, logq, tail = self.ids[sl], self.logq[sl], self.tail[sl]
-            mass, mask = _tail(module, z, labels, rows, ids)
+            mass, mask = _tail(module, z, labels, rows, ids, t["stats"], tail, self.cap)
+            # The tail reduction is the last mask reader on this stream.
+            # Reuse its storage for the K exceptions and the label per row.
+            fix = mask.view(torch.bfloat16)
+            if residual.numel() and fix.numel() < n * (ids.shape[1] + 1):
+                fix = z.new_empty((n, ids.shape[1] + 1))
             module.center(
                 z,
                 labels,
@@ -129,7 +138,7 @@ class Policy:
                 logq,
                 tail,
                 mass,
-                mask,
+                fix,
                 t["lse"][sl],
                 *args,
                 torch.empty_like(mass),
@@ -226,11 +235,19 @@ def _partials(z):
     return torch.empty((n, (v + 2047) // 2048, 4), device=z.device, dtype=torch.float32)
 
 
-def _tail(module, z, labels, rows, ids):
+def _tail(module, z, labels, rows, ids, stats=None, qtail=None, cap=None):
     n, v = z.shape
     mask = torch.zeros((n, v // 32), dtype=torch.int32, device=z.device)
     mass = torch.empty(n, dtype=torch.float32, device=z.device)
-    module.tail(z, labels, rows, ids, mask, _partials(z), mass)
+    if (
+        stats is None
+        or ids.shape[1] > 32
+        or v > 262144
+        or stats.shape[1] * 256 != v
+    ):
+        stats = qtail = mass[:0]
+        cap = 0.0
+    module.tail(z, labels, rows, ids, mask, _partials(z), mass, stats, qtail, cap)
     return mass, mask
 
 
